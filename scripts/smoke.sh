@@ -11,7 +11,7 @@ BIN=${BIN:-./bin/pi-sup}
 NAME=smoke-$$
 DIR=${DIR:-/tmp/pi-sup-smoke}
 STATE=${PI_SUP_STATE:-/tmp/pi-sup-smoke-state}
-GUARD=${HOME}/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions
+GUARD=${GUARD:-$HOME/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions}
 # A large extension set can crash pi at startup in RPC mode (an extension touching a stale ctx),
 # so the smoke run loads only the permission gate: that is the surface under test.
 PI_ARGS=${PI_ARGS:---no-session --no-extensions -e "$GUARD/guardrails/index.ts" -e "$GUARD/permission-gate/index.ts"}

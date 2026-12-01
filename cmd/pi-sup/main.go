@@ -7,13 +7,14 @@
 //	pi-sup steer  "stop and do this instead"
 //	pi-sup abort
 //	pi-sup dialogs
-//	pi-sup answer <id> <once|session|deny|stop|yes|no|index|exact option>
+//	pi-sup answer <id> [once|session|deny|stop|yes|no|#index|exact option] [--value TEXT] [--cancel]
+//	pi-sup last
 //	pi-sup log [-n 50]
 //	pi-sup stop
 //
 // Everything prints JSON on stdout so a supervising agent can read it without parsing prose.
 // Exit codes: 0 ok, 1 usage/protocol error, 2 nothing to do or pi refused, 3 no daemon,
-// 4 refused by policy.
+// 4 refused by policy or token, 5 pi died mid-request.
 package main
 
 import (
