@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/TowardInfinity/pi-sup/internal/rpc"
@@ -68,26 +67,7 @@ func summarize(rec rpc.Record) rpc.Record {
 	case "session_error", "error":
 		out["error"] = preview(firstNonEmpty(rec.Str("message"), rec.Str("error")), 300)
 	}
-	// full_text is for `last`, not for readers of `log`: bounded, and only on the final message.
-	if typ == "message_end" {
-		if t, ok := keepFull(rec); ok {
-			out["full_text"] = t
-		}
-	}
 	return out
-}
-
-// keepFull returns the assistant reply body for storage.
-func keepFull(rec rpc.Record) (string, bool) {
-	msg := rec.Obj("message")
-	if msg == nil || msg.Str("role") != "assistant" {
-		return "", false
-	}
-	full := textOf(msg)
-	if len(full) == 0 || len(full) > 64<<10 {
-		return "", false
-	}
-	return full, true
 }
 
 func textOf(msg rpc.Record) string {
@@ -126,5 +106,3 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
-
-var _ = fmt.Sprintf

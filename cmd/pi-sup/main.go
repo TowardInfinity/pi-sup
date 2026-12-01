@@ -167,6 +167,9 @@ func cmdStart(args []string) error {
 	}
 	cfg.Args = fs.Args() // anything after the flags goes to pi itself
 	cfg.StateDir = stateDir()
+	if err := daemon.ValidName(cfg.Name); err != nil {
+		return fail(exitUsage, "--name %q: %v", cfg.Name, err)
+	}
 
 	if cfg.Dir == "" {
 		cfg.Dir, _ = os.Getwd()
@@ -343,7 +346,7 @@ func cmdStop(args []string) error {
 	name := f.str("name", "pi")
 	resp, err := daemon.Call(stateDir(), name, daemon.Request{Cmd: "stop"}, 10*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -375,7 +378,7 @@ func cmdDialogs(args []string) error {
 	}
 	resp, err := daemon.Call(stateDir(), name, daemon.Request{Cmd: "status"}, 10*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -400,7 +403,7 @@ func cmdCall(args []string, req daemon.Request, timeout time.Duration) error {
 	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), req, timeout)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -422,7 +425,7 @@ func cmdLog(args []string) error {
 	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "log", N: n}, 0)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -528,6 +531,10 @@ func cmdWait(args []string) error {
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
+	if timeout < 1 {
+		// The daemon reads 0 as its 5-minute default while this side would give up after 30s.
+		return fail(exitUsage, "--timeout must be at least 1 second (use `pi-sup status` for a snapshot)")
+	}
 	until := f.str("until", "settled")
 	switch until {
 	case "settled", "idle", "dialog":
@@ -538,7 +545,7 @@ func cmdWait(args []string) error {
 		Cmd: "wait", Until: until, TimeoutMS: timeout * 1000,
 	}, time.Duration(timeout+30)*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -561,7 +568,7 @@ func cmdPrompt(args []string) error {
 		Cmd: "prompt", Message: pos[0], Behavior: f.str("behavior", ""),
 	}, 90*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -574,12 +581,13 @@ func cmdSteer(args []string) error {
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	if len(pos) == 0 {
-		return fail(exitUsage, "usage: pi-sup steer <message>")
+	if len(pos) != 1 || pos[0] == "" {
+		// More than one word unquoted used to send only the first one.
+		return fail(exitUsage, "usage: pi-sup steer \"the whole message\"")
 	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "steer", Message: pos[0]}, 60*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -606,7 +614,7 @@ func cmdAnswer(args []string) error {
 		Cmd: "answer", ID: pos[0], Choice: choice, Value: f.str("value", ""), Cancel: f.flag("cancel"),
 	}, 60*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -624,7 +632,7 @@ func cmdLast(args []string) error {
 	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "last"}, 15*time.Second)
 	if err != nil {
-		return fail(exitNoDaemon, "%v", err)
+		return callFail(err)
 	}
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
@@ -637,6 +645,16 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// callFail maps a failed daemon.Call onto an exit code. Only a missing daemon is exit 3: a bad
+// name is a usage error, and a daemon that stopped answering mid-call is a protocol error, not
+// proof that nothing is running.
+func callFail(err error) *cliError {
+	if errors.Is(err, daemon.ErrNotRunning) {
+		return fail(exitNoDaemon, "%v", err)
+	}
+	return fail(exitUsage, "%v", err)
 }
 
 func codeOr(code, def int) int {

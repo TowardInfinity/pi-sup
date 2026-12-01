@@ -24,9 +24,18 @@ import (
 )
 
 const (
-	// SettledAfter is how long after agent_settled the agent counts as idle.
+	// maxEvents bounds the summarised event ring `log` reads from.
 	maxEvents = 500
+	// maxLastText bounds the reply `last` returns.
+	maxLastText = 1 << 20
 )
+
+func boundText(s string) string {
+	if len(s) <= maxLastText {
+		return s
+	}
+	return s[:maxLastText] + "\n[truncated by pi-sup]"
+}
 
 // Config is everything the daemon needs; it is also what `start` serialises into the state file.
 type Config struct {
@@ -90,6 +99,7 @@ type Daemon struct {
 	prompts  int
 	nudges   int
 	events   []rpc.Record
+	lastText string // the newest assistant reply, kept outside the ring so eviction cannot lose it
 	dialogs  map[string]*Dialog
 	answered int
 	ready    bool
@@ -99,6 +109,7 @@ type Daemon struct {
 
 	waiters map[chan struct{}]struct{}
 
+	lock      *os.File // held for the daemon's lifetime: one daemon per name
 	ln        net.Listener
 	token     string
 	statePath string
@@ -148,12 +159,48 @@ func DefaultStateDir() string {
 // StatePath is the per-instance state file.
 func StatePath(dir, name string) string { return filepath.Join(dir, name+".state.json") }
 
+// ErrAlreadyRunning means another daemon holds this name's lock.
+var ErrAlreadyRunning = errors.New("a pi-sup daemon with this name is already running")
+
+// ErrBadName rejects a name that would not stay a plain file name inside the state directory.
+var ErrBadName = errors.New("name must be 1-64 characters from A-Z a-z 0-9 . _ - and not start with a dot")
+
+// ValidName reports whether name is safe to use in the state directory's file names.
+func ValidName(name string) error {
+	if name == "" || len(name) > 64 || name[0] == '.' {
+		return ErrBadName
+	}
+	for _, r := range name {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return ErrBadName
+		}
+	}
+	return nil
+}
+
 // Start launches pi and the control listener.
 func (d *Daemon) Start(ctx context.Context) error {
+	if err := ValidName(d.cfg.Name); err != nil {
+		return err
+	}
 	// 0700: the state file holds the control token and the logs hold commands.
 	if err := os.MkdirAll(d.cfg.StateDir, 0o700); err != nil {
 		return err
 	}
+	// The lock comes before pi: two `start`s racing for one name both passed the CLI's
+	// is-it-running check, and the loser's pi ran on with its state file overwritten.
+	lock, err := lockFile(filepath.Join(d.cfg.StateDir, d.cfg.Name+".lock"))
+	if err != nil {
+		return err
+	}
+	d.lock = lock
+	started := false
+	defer func() {
+		if !started {
+			d.releaseLock()
+		}
+	}()
 
 	client, err := rpc.New(rpc.Options{Bin: d.cfg.Bin, Args: d.cfg.Args, Dir: d.cfg.Dir})
 	if err != nil {
@@ -166,12 +213,14 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := client.Start(d.handle); err != nil {
 		return err
 	}
+	// From here pi runs: every early return below must stop it.
 
 	go d.drainStderr()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		_ = client.Close(2 * time.Second)
+		client.KillProcessGroup()
 		return err
 	}
 	d.ln = ln
@@ -180,8 +229,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 	port := ln.Addr().(*net.TCPAddr).Port
 	sf := stateFile{Port: port, Token: d.token, PID: client.PID(), Name: d.cfg.Name, Dir: d.cfg.Dir, StartedAt: time.Now()}
 	if err := writeState(d.statePath, sf); err != nil {
+		// pi is already running: leaving it would orphan it (darwin has no Pdeathsig).
+		_ = ln.Close()
+		_ = client.Close(2 * time.Second)
+		client.KillProcessGroup()
 		return err
 	}
+	started = true
 
 	// Ask who we are talking to. A big extension set can take a long time to load, so retry with
 	// backoff instead of giving up and leaving ready=false forever even though pi is fine.
@@ -270,7 +324,21 @@ func (d *Daemon) closePort(reason string) {
 }
 
 // finish signals completion; separate from closePort so the exit happens after pi is gone.
-func (d *Daemon) finish() { d.doneOnce.Do(func() { close(d.done) }) }
+func (d *Daemon) finish() {
+	d.doneOnce.Do(func() {
+		d.releaseLock()
+		close(d.done)
+	})
+}
+
+func (d *Daemon) releaseLock() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lock != nil {
+		_ = d.lock.Close()
+		d.lock = nil
+	}
+}
 
 // shutdown is the path taken when pi dies on its own: nothing left to close.
 func (d *Daemon) shutdown(reason string) {
@@ -323,7 +391,21 @@ func (d *Daemon) handle(rec rpc.Record) {
 	d.lastAct = time.Now()
 	// Store a summary, not the record: a system-prompt message carries the whole tool schema
 	// and would make `log` useless and the ring buffer expensive.
-	d.events = append(d.events, summarize(rec))
+	sum := summarize(rec)
+	if typ == "message_update" && len(d.events) > 0 && d.events[len(d.events)-1].Str("type") == "message_update" {
+		// One record per streamed delta would push everything else out of the ring within
+		// one long reply; the newest partial says all the older ones did.
+		d.events[len(d.events)-1] = sum
+	} else {
+		d.events = append(d.events, sum)
+	}
+	if typ == "message_end" {
+		if msg := rec.Obj("message"); msg != nil && msg.Str("role") == "assistant" {
+			if t := textOf(msg); strings.TrimSpace(t) != "" {
+				d.lastText = boundText(t)
+			}
+		}
+	}
 	if len(d.events) > maxEvents {
 		d.events = d.events[len(d.events)-maxEvents:]
 	}
@@ -386,7 +468,9 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 	if d.cfg.NoAutoDeny {
 		return
 	}
-	if m := policy.Match(dg.Title + "\n" + dg.Message); m != "" {
+	// The same text buildAnswer checks, options included, so a command cannot reach the
+	// supervisor through a field auto-deny never read.
+	if m := policy.Match(dialogText(*dg)); m != "" {
 		dg.Denied = m
 		dg.Status = "auto-denied"
 		dg.Answer = "denied"
@@ -401,10 +485,10 @@ func denyValue(dg *Dialog) map[string]any {
 	case "confirm":
 		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "confirmed": false}
 	case "select":
-		for _, o := range dg.Options {
-			if strings.Contains(strings.ToLower(o), "deny") {
-				return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": o}
-			}
+		// The same classifier the deny alias uses: a substring test for "deny" once picked
+		// "Allow, never deny again".
+		if o, err := pickRefusal(dg.Options); err == nil {
+			return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": o}
 		}
 	}
 	return map[string]any{"type": "extension_ui_response", "id": dg.ID, "cancelled": true}
@@ -543,30 +627,38 @@ func (d *Daemon) Dialogs() []Dialog {
 
 // Prompt sends a user prompt. During a run the caller must say how to queue it.
 func (d *Daemon) Prompt(ctx context.Context, message, behavior string) (rpc.Record, error) {
-	d.mu.Lock()
-	streaming := d.stream
-	d.mu.Unlock()
-
 	c := d.rpcClient()
 	if c == nil {
 		return nil, errors.New("pi is not running")
 	}
 
+	// runPending goes up before the prompt is written, not after the reply: pi can send the
+	// reply and the whole run, agent_settled included, before this goroutine runs again, and a
+	// flag raised after that is never lowered.
+	d.mu.Lock()
+	streaming := d.stream
+	if streaming && behavior == "" {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("pi is streaming; pass behavior=steer or behavior=followUp")
+	}
+	wasPending := d.runPending
+	d.runPending = true
+	d.mu.Unlock()
+
 	cmd := rpc.Record{"type": "prompt", "message": message}
 	if streaming {
-		if behavior == "" {
-			return nil, fmt.Errorf("pi is streaming; pass behavior=steer or behavior=followUp")
-		}
 		cmd["streamingBehavior"] = behavior
 	}
 	resp, err := c.Call(ctx, cmd, 60*time.Second)
 	if err != nil {
+		d.mu.Lock()
+		d.runPending = wasPending
+		d.mu.Unlock()
 		return nil, err
 	}
 	d.mu.Lock()
 	d.prompts++
 	d.lastAct = time.Now()
-	d.runPending = true
 	d.mu.Unlock()
 	d.broadcast()
 	return resp, nil
@@ -708,16 +800,28 @@ var refusalRank = []string{"deny", "denied", "decline", "reject", "refuse", "blo
 var elevatedHints = []string{"anyway", "not recommended", "i understand", "i know", "risk",
 	"unblock", "bypass", "disable", "ignore", "force", "dangerous", "unsafe"}
 
+// allowWords mark an option that grants something. An option carrying one is never a refusal,
+// whatever else it says: "Allow (no sandbox)" and "Yes, never ask again" contain refusal words
+// but grant the action. Wording that mixes both fails safe: it cannot pass as a deny, and
+// --cancel always can.
+var allowWords = []string{"allow", "allowed", "yes", "approve", "approved", "accept", "proceed",
+	"permit", "grant", "trust", "always", "ok", "okay", "continue", "run", "execute", "confirm"}
+
 // refusalShaped reports whether an option reads as a refusal.
 func refusalShaped(opt string) bool {
 	w := wordSet(opt)
+	for _, aw := range allowWords {
+		if w[aw] {
+			return false
+		}
+	}
 	for _, rw := range refusalWords {
 		if w[rw] {
 			return true
 		}
 	}
 	lo := " " + strings.ToLower(strings.Join(strings.Fields(opt), " ")) + " "
-	for _, ph := range []string{"not now", "not allowed", "no thanks"} {
+	for _, ph := range []string{"not now", "no thanks"} {
 		if strings.Contains(lo, ph) {
 			return true
 		}
@@ -1095,17 +1199,9 @@ func oneLine(s string) string {
 	return s
 }
 
-// LastAssistantText returns the most recent assistant text pi produced, untruncated.
+// LastAssistantText returns the most recent assistant text pi produced.
 func (d *Daemon) LastAssistantText() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i := len(d.events) - 1; i >= 0; i-- {
-		rec := d.events[i]
-		if rec.Str("role") == "assistant" {
-			if t, ok := rec["full_text"].(string); ok && t != "" {
-				return t
-			}
-		}
-	}
-	return ""
+	return d.lastText
 }

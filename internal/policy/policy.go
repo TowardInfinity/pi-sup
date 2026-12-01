@@ -20,6 +20,8 @@ var patterns = []string{
 	`(curl|wget)[^|]*\|[ \t]*(env[ \t]+)?(/[^ \t|]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_]|$)`,
 	`(curl|wget)[^|]*\|[ \t]*((ba|z|da)?sh|python[0-9.]*|perl|node|ruby)([^A-Za-z0-9_]|$)`,
 	`<\([ \t]*(curl|wget)`,
+	// A download run through command substitution: sh -c "$(curl …)", eval "$(wget …)".
+	"(\\$\\(|`)[ \t]*(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)([^A-Za-z0-9_-]|$)",
 	`rm[ \t][^\n]*(-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)[^\n]*[ \t]("?(/|~|\$HOME)"?([ \t/*]|$)|[^ \t]*\.\.)`,
 	`rm[ \t][^\n]*[ \t]("?(/|~|\$HOME)"?([ \t/*]|$))[^\n]*(-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)`,
 	`chmod[ \t].*(777|-[A-Za-z]*R.*[ \t](/|~)([ \t/]|$))`,

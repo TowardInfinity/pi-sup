@@ -48,5 +48,7 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// processGroupAlive: Windows has no cheap group probe; taskkill /T is safe to run regardless.
-func processGroupAlive(pid int) bool { return true }
+// processGroupAlive is false on Windows. KillProcessGroup runs after pi has exited, and by then
+// its PID can belong to an unrelated process: taskkill /T /F on it would kill a stranger's tree.
+// Reaping pi's orphaned children properly needs a job object (KILL_ON_JOB_CLOSE).
+func processGroupAlive(pid int) bool { return false }

@@ -164,3 +164,38 @@ func TestDialogTextCoversOptions(t *testing.T) {
 		t.Fatal("dialogText must include options")
 	}
 }
+
+// An allow option that happens to contain a refusal word ("no", "never", "skip", "stop") is
+// still an allow. Treating it as a refusal let it through the deny-only gate on a denylisted
+// dialog, and let the deny alias select it.
+func TestAllowWithRefusalWordIsNotARefusal(t *testing.T) {
+	for _, s := range []string{"Allow (no sandbox)", "Yes, never ask again", "Allow and skip future prompts",
+		"Run anyway, stop asking", "Allow, no more prompts", "Always allow"} {
+		if refusalShaped(s) {
+			t.Errorf("%q must not read as a refusal", s)
+		}
+	}
+	if got, err := resolveOption([]string{"Allow, no more prompts", "Skip"}, "deny"); err != nil || got != "Skip" {
+		t.Fatalf("deny picked %q (%v), want Skip", got, err)
+	}
+}
+
+func TestDenylistGateRejectsAllowWithRefusalWord(t *testing.T) {
+	dg := Dialog{ID: "g", Method: "select", Title: "Dangerous command: sudo rm -rf /",
+		Options: []string{"Allow (no sandbox)", "Allow for session", "Deny"}}
+	if _, ans, err := buildAnswer(dg, AnswerOpts{Choice: "#0"}); err == nil {
+		t.Fatalf("denylisted dialog accepted %q", ans)
+	}
+	unreadable := Dialog{ID: "u", Method: "select", Options: []string{"Allow (no sandbox)", "Deny"}}
+	if _, ans, err := buildAnswer(unreadable, AnswerOpts{Choice: "#0"}); err == nil {
+		t.Fatalf("unreadable dialog accepted %q", ans)
+	}
+}
+
+// Auto-deny must pick a real refusal, not the first option containing the letters "deny".
+func TestDenyValuePicksARefusal(t *testing.T) {
+	dg := &Dialog{ID: "v", Method: "select", Options: []string{"Allow, never deny again", "Reject"}}
+	if got := denyValue(dg)["value"]; got != "Reject" {
+		t.Fatalf("denyValue chose %v, want Reject", got)
+	}
+}

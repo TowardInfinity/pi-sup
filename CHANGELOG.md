@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **An allow option that contains a refusal word is still an allow.** "Allow (no sandbox)",
+  "Yes, never ask again" and "Allow, no more prompts" used to count as refusals, so the deny-only
+  gate accepted them on a denylisted or unreadable dialog, and `deny` could select one. An option
+  with an allow word (allow, yes, approve, run, always, …) is now never a refusal; use `--cancel`
+  when the wording is mixed.
+- **Auto-deny picks a refusal with the same classifier as `deny`**, not the first option that
+  contains the letters "deny". It also checks the options, not only the title and message.
+- **Denylist:** downloads run through command substitution (`sh -c "$(curl …)"`,
+  `eval "$(wget …)"`, backticks, `$(irm …)`).
+- **`--name` must be a plain file name** (`A-Z a-z 0-9 . _ -`, up to 64 characters). `../x` used to
+  put the state file outside the state directory.
+- **Windows: no `taskkill /T /F` on a PID that pi no longer owns.** The cleanup after pi exited
+  could kill an unrelated process tree that reused the PID.
+
+### Fixed
+
+- **A run that settles at once no longer leaves the daemon "working" forever.** `prompt` raised
+  `run_pending` after pi's reply, so when pi sent the whole run right behind the reply (a provider
+  or auth error does this), the flag was never lowered and `wait` hung until its timeout.
+- **One daemon per name.** Two `start`s for the same name both succeeded; the second overwrote the
+  first one's state file, and its pi kept running with no way to reach or stop it. The daemon now
+  holds a lock on `<name>.lock` before it starts pi.
+- **`start` stops pi when it cannot write the state file**, instead of leaving it orphaned.
+- **Streamed deltas no longer flush the event log.** Consecutive `message_update` records are
+  merged, and `last` keeps the newest reply outside the ring, so it no longer returns an older
+  reply when the newest one was over 64 KiB or had been pushed out.
+- **`steer` takes one quoted message**; unquoted words used to send only the first one.
+  `steer ""` is refused.
+- **`wait --timeout 0` is a usage error.** The daemon read 0 as five minutes while the CLI gave up
+  after 30 seconds.
+- **Exit code 3 means no daemon, and nothing else.** A daemon that stops answering mid-call now
+  exits 1 (protocol error).
+
 ## v0.2.0 — 2026-12-01
 
 ### Security

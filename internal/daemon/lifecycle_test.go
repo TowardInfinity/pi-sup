@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -114,4 +115,77 @@ func rpcRecord(typ string, fields map[string]any) map[string]any {
 		r[k] = v
 	}
 	return r
+}
+
+// One name, one daemon: the second Start must fail before it spawns a pi, and the name must
+// be free again once the first daemon is gone.
+func TestSecondDaemonForANameIsRefused(t *testing.T) {
+	bin := buildFakePi(t)
+	stateDir := t.TempDir()
+	cfg := Config{Name: "dup", Bin: bin, Dir: t.TempDir(), StateDir: stateDir}
+
+	first := New(cfg)
+	if err := first.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second := New(cfg)
+	if err := second.Start(context.Background()); !errors.Is(err, ErrAlreadyRunning) {
+		second.Shutdown()
+		t.Fatalf("second Start = %v, want ErrAlreadyRunning", err)
+	}
+	if second.rpcClient() != nil {
+		t.Fatal("the refused daemon spawned a pi anyway")
+	}
+	first.Shutdown()
+
+	third := New(cfg)
+	if err := third.Start(context.Background()); err != nil {
+		t.Fatalf("start after the first stopped: %v", err)
+	}
+	third.Shutdown()
+}
+
+func TestValidName(t *testing.T) {
+	for _, ok := range []string{"pi", "agent-a", "wt_2", "v1.2"} {
+		if ValidName(ok) != nil {
+			t.Errorf("%q should be valid", ok)
+		}
+	}
+	for _, bad := range []string{"", "../x", "a/b", `a\b`, ".hidden", "sp ace", strings.Repeat("x", 65)} {
+		if ValidName(bad) == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+}
+
+// A long streamed reply is one message_update per delta. They must not push the last finished
+// reply, or the tool calls before it, out of the event ring.
+func TestStreamingDeltasDoNotFloodTheLog(t *testing.T) {
+	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d.handle(rpcRecord("tool_execution_start", map[string]any{"toolName": "bash"}))
+	d.handle(rpcRecord("message_end", map[string]any{
+		"message": map[string]any{"role": "assistant", "content": "first reply"},
+	}))
+	for i := 0; i < 2*maxEvents; i++ {
+		d.handle(rpcRecord("message_update", map[string]any{
+			"message": map[string]any{"role": "assistant", "content": "partial"},
+		}))
+	}
+	if got := d.LastAssistantText(); got != "first reply" {
+		t.Fatalf("last = %q, want the finished reply", got)
+	}
+	if got := d.Log(0); len(got) != 3 || got[0].Str("type") != "tool_execution_start" {
+		t.Fatalf("log has %d records, first %q; want the tool call kept and deltas coalesced", len(got), got[0].Str("type"))
+	}
+}
+
+// A reply over the ring's per-record bound must still be what `last` returns, not the one before.
+func TestLastIsTheNewestReplyEvenWhenLong(t *testing.T) {
+	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d.handle(rpcRecord("message_end", map[string]any{"message": map[string]any{"role": "assistant", "content": "old"}}))
+	long := strings.Repeat("x", 100<<10)
+	d.handle(rpcRecord("message_end", map[string]any{"message": map[string]any{"role": "assistant", "content": long}}))
+	if got := d.LastAssistantText(); got != long {
+		t.Fatalf("last returned %d bytes, want the %d-byte newest reply", len(got), len(long))
+	}
 }

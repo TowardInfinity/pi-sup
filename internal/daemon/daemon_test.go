@@ -220,3 +220,27 @@ func TestChildExitShutsDown(t *testing.T) {
 }
 
 var _ = rpc.Record{}
+
+// A run that settles right behind pi's reply must leave the daemon idle. Prompt used to set
+// runPending after the reply came back, by which time the reader could already have handled
+// agent_settled, so the flag stuck and `wait` hung until its timeout.
+func TestFastRunSettlesIdle(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+	waitFor(t, "get_state", func() bool { return d.Status().Ready })
+	for i := 0; i < 50; i++ {
+		if _, err := d.Prompt(context.Background(), "fast: done", ""); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			st := d.Status()
+			if st.LastEvent == "agent_settled" && st.State == "idle" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("run %d: still %q after a settled run (run_pending=%v)", i, st.State, st.RunPending)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}

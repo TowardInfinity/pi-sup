@@ -7,7 +7,8 @@
 //
 // Prompts that begin with "slow:" make it stay streaming for a moment so the tests can catch it
 // mid-run. Prompts that begin with "danger:" open a dialog whose title contains the rest of the
-// text, which is how the denylist tests get a dangerous command into a dialog title.
+// text, which is how the denylist tests get a dangerous command into a dialog title. Prompts that
+// begin with "fast:" start and settle the run right behind the reply.
 package main
 
 import (
@@ -84,6 +85,14 @@ func main() {
 			}
 			send(rec{"id": id, "type": "response", "command": typ, "success": true,
 				"data": rec{"disposition": "started"}})
+			if strings.HasPrefix(msg, "fast:") {
+				// a run that ends at once, as when the provider rejects the request: the
+				// whole run is on the wire right behind the reply
+				send(rec{"type": "agent_start"})
+				send(rec{"type": "agent_end"})
+				send(rec{"type": "agent_settled"})
+				continue
+			}
 			go handle(msg, send, replies, &repliesMu)
 		case "abort":
 			send(rec{"id": id, "type": "response", "command": "abort", "success": true, "data": rec{}})

