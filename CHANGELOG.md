@@ -21,8 +21,8 @@
 ### Fixed
 
 - **A run that settles at once no longer leaves the daemon "working" forever.** `prompt` raised
-  `run_pending` after pi's reply, so when pi sent the whole run right behind the reply (a provider
-  or auth error does this), the flag was never lowered and `wait` hung until its timeout.
+  `run_pending` after pi's reply, so when pi sent the whole run right behind the reply, the flag
+  was never lowered and `wait` hung until its timeout.
 - **One daemon per name.** Two `start`s for the same name both succeeded; the second overwrote the
   first one's state file, and its pi kept running with no way to reach or stop it. The daemon now
   holds a lock on `<name>.lock` before it starts pi.
@@ -35,7 +35,8 @@
 - **`wait --timeout 0` is a usage error.** The daemon read 0 as five minutes while the CLI gave up
   after 30 seconds.
 - **Exit code 3 means no daemon, and nothing else.** A daemon that stops answering mid-call now
-  exits 1 (protocol error).
+  exits 1 (protocol error), and a `start` that loses the race for a name exits 2, like the one
+  that finds the daemon already up.
 
 ## v0.2.0 — 2026-12-01
 

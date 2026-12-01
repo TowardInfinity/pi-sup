@@ -238,6 +238,11 @@ func cmdStart(args []string) error {
 	for time.Now().Before(deadline) {
 		select {
 		case werr := <-exited:
+			var ee *exec.ExitError
+			if errors.As(werr, &ee) && ee.ExitCode() == exitNothing {
+				// Another start won the race for this name between our check and the lock.
+				return fail(exitNothing, "a daemon named %q is already running", cfg.Name)
+			}
 			return fail(exitNoDaemon, "the daemon exited immediately (%v); %s", werr, logTail(logPath, 8))
 		default:
 		}
@@ -312,6 +317,10 @@ func cmdServe(args []string) error {
 
 	d := daemon.New(cfg)
 	if err := d.Start(ctx); err != nil {
+		if errors.Is(err, daemon.ErrAlreadyRunning) {
+			// start reads this exit code to tell a lost race from a crash.
+			return fail(exitNothing, "%v", err)
+		}
 		return err
 	}
 

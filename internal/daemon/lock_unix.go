@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"syscall"
 )
@@ -16,7 +18,11 @@ func lockFile(path string) (*os.File, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, ErrAlreadyRunning
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrAlreadyRunning
+		}
+		// A state dir without lock support (some network filesystems) is not a running daemon.
+		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return f, nil
 }
