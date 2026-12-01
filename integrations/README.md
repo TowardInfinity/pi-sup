@@ -36,8 +36,11 @@ grep -q 'BEGIN pi-sup supervisor rules' ~/.codex/AGENTS.md 2>/dev/null ||
 - **Unsure → deny and ask the owner.** A blocked worker is cheaper than a wrong approve.
 - **Review commits, not summaries.** pi's own report ends with a "NOT verified" list; those items
   are the supervisor's to check.
-- **`pi-sup` enforces the floor**, not the supervisor: it refuses an allow on a denylisted or
-  unreadable dialog (exit `4`), and its aliases cannot turn a deny into an allow. An agent must not
-  try to route around that.
+- **Every shell command asks.** pi-sup's built-in gate turns each `bash` or `powershell` call
+  into one dialog with four options: `once`, `session`, `deny`, `stop`. Prefer `once`; `session`
+  allows that exact command again without asking until pi restarts.
+- **`pi-sup` enforces the floor**, not the supervisor: it refuses an allow on a dialog that breaks
+  the floor or has no readable text (exit `4`), and its aliases cannot turn a deny into an allow. An
+  agent must not try to route around that.
 - **The gate is the human's.** pi runs as the same user, so a worker determined to bypass its
-  supervisor can try; the denylist catches `pi-sup` in a command, which is a guard, not a boundary.
+  supervisor can try; the floor catches `pi-sup` in a command, which is a guard, not a boundary.

@@ -3,14 +3,15 @@
 ## Scope
 
 pi-sup is a local control plane for one `pi` process. It is **a guardrail, not a sandbox**. The
-model still runs commands on your machine with your privileges; the denylist and the deny-by-default
-answer path exist to stop a supervisor (human or agent) from rubber-stamping a catastrophic command,
-not to contain a hostile model.
+model still runs commands on your machine with your privileges. The built-in gate makes every shell
+command wait for the supervisor, and the floor stops a supervisor (human or agent) from approving
+the worst commands. Neither contains a hostile model.
 
 What this project treats as a security issue:
 
-- an answer path that can be talked into allowing a denylisted command, or an alias that selects a
-  broader grant than it names;
+- an answer path that can be talked into allowing a command that breaks the floor, or an alias
+  that selects a broader grant than it names;
+- a `bash` or `powershell` call that runs without a gate dialog while the gate is loaded;
 - a control request that is accepted without the token, or from off-host;
 - the state directory, state file or logs readable by other local users (the state file carries
   the control token, and the logs carry commands);
@@ -33,13 +34,19 @@ Expect an acknowledgement within a week. There is no bug bounty.
   created `0700` and the state file and logs are `0600`. The token defends against other users and
   against blind localhost scanners, not against anything already running as you.
 - **pi is one of the things running as you.** pi runs as the same user as the daemon, so it can
-  read the state file and answer its own dialogs. The denylist matches `pi-sup` in a dialog's
-  command so the obvious attempt is refused, but that is a guard, not a boundary.
+  read the state file and answer its own dialogs. The floor matches `pi-sup` in a dialog's command
+  so the obvious attempt is refused, but that is a guard, not a boundary. The same holds for the
+  gate file in the state directory: pi could edit it, and the change would apply at the next start.
 - **`--value` text is typed into the dialog.** pi-sup never executes it, but whatever you type
-  reaches the model and can steer what it does next. `--value` is refused on a denylisted dialog.
-- **The denylist is finite.** It matches the spellings it knows. A command that is dangerous in a
-  way the list does not model will not be caught. Keep a human in the loop for anything
+  reaches the model and can steer what it does next. `--value` is refused on a dialog that breaks the floor.
+- **Only shell commands are gated.** pi's `write` and `edit` tools change files without a dialog,
+  and a command the supervisor allowed can start anything. Review the diff, not only the commands.
+- **The floor is six rules.** It matches the spellings it knows (privilege escalation, running
+  downloaded code, recursive deletes of `/`, `~` or a drive root, force pushes, package publishes,
+  `pi-sup`). Everything else is the supervisor's judgment. Keep a human in the loop for anything
   destructive.
+- **`--no-gate` removes the gate.** Without it, or another permission extension, pi runs every
+  command without asking, and pi-sup has nothing to answer.
 - **Unsigned binaries.** Releases are static binaries plus `SHA256SUMS`; the installers verify the
   hash against the published file. If the GitHub account is compromised, both can be replaced, so
   build from source (`make build`) when that matters.

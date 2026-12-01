@@ -36,19 +36,16 @@ pi --version
 
 pi also needs a model provider configured before `start` can do anything.
 
-**The permission gate is an extension, not part of pi:**
-
-```sh
-pi install npm:@aliou/pi-guardrails    # then `pi config` to enable it
-```
-
-Without it pi raises no permission dialogs at all: every command the model asks for just runs, and
-there is nothing for pi-sup to answer. pi-sup supervises the gate; it does not provide one.
+**The permission gate is built in.** pi itself asks nothing before it runs a command, so
+pi-sup carries its own small pi extension, [`internal/gate/pi-sup-gate.ts`](internal/gate/pi-sup-gate.ts),
+compiled into the binary. `start` writes it to the state directory and passes it to pi with `-e`.
+Every `bash` and `powershell` tool call then waits for the supervisor's answer. No other extension is
+needed. `--no-gate` turns it off, for when you bring your own permission extension.
 
 ## Use
 
 ```
-pi-sup start   --dir ~/code/app [--idle-min 5] -- --no-session
+pi-sup start   --dir ~/code/app [--idle-min 5] -- --no-session --no-extensions
 pi-sup status                                      # pending_dialogs is what pi is waiting on
 pi-sup dialogs                                     # the dialogs this daemon tracks, each with a status
 pi-sup answer  <dialog-id> once|session|deny|stop|#INDEX|"exact option"
@@ -59,6 +56,7 @@ pi-sup steer   "skip the migration, do the lint fix first"
 pi-sup abort
 pi-sup wait    --until settled|idle|dialog --timeout 300   # settled also ends on a dialog
 pi-sup log     -n 20
+pi-sup watch                                       # live log, one line per event, until stop
 pi-sup last                                        # the whole final reply
 pi-sup stop
 pi-sup version
@@ -68,14 +66,29 @@ Flags may appear before or after the message, except on `start`, which takes its
 (`pi-sup start ~/app --idle-min 5` would pass both words to pi). Every command prints JSON except
 `version`, which prints the version.
 
-Exit codes: `0` ok (a `wait` that timed out is still ok, and says `"timed_out": true`), `1` usage,
-`2` nothing pending or the request failed (also: a daemon already running), `3` no daemon, `4`
-refused by policy or token, `5` pi died mid-request.
+Exit codes: `0` ok (a `wait` that timed out is still ok, and says `"timed_out": true`), `1` usage
+(also: a bad `--name`, `steer` without exactly one message, `wait --timeout 0`), `2` nothing pending
+or the request failed (also: a daemon already running for that name), `3` no daemon, `4` refused by
+policy or token, `5` pi died mid-request.
 
-An answer alias never widens the grant: `deny` only selects an option that reads as a refusal
-(`Allow now` does not count), and `once` errors instead of falling back to `Allow for session`. A
-knowingly-risky option ("Run anyway (not recommended)") is reachable only by `#INDEX` or its exact
-text.
+`--name` is a plain file name: letters, digits, `.`, `_` and `-`, up to 64 characters.
+
+**Answers.** A gate dialog has four fixed options, and each alias maps to exactly one of them:
+
+| Answer | Option |
+|---|---|
+| `once`, `allow`, `yes` | Allow once |
+| `session`, `always` | Allow for session (this exact command, until pi restarts) |
+| `deny`, `no` | Deny (the model is told and goes on) |
+| `stop` | Deny and stop (the run is aborted) |
+
+A dialog from any other extension is answered by `#INDEX` or its exact option text only: pi-sup does
+not guess what someone else's labels mean. A `confirm` takes `yes`/`no`; `input` and `editor` take
+`--value TEXT`. `--cancel` dismisses any dialog.
+
+**`watch`** prints one line per event as it happens (`-n` sets how much history to show first,
+`--json` prints JSONL, `--deltas` includes the streamed partial messages). It exits 0 when the
+daemon stops, so it can sit in a second terminal for the whole session.
 
 An illustrative session, run against the fake pi in `testdata/fakepi` (ids shortened, `status`
 fields trimmed):
@@ -85,8 +98,8 @@ $ pi-sup prompt "run the tests"
 {"disposition": "started"}
 $ pi-sup wait --until settled --timeout 300
 {"state": "waiting-on-dialog", "run_pending": true, "pending_dialogs": [{"id": "dlg-17961…",
-  "method": "select", "title": "Dangerous command: run the tests",
-  "options": ["Allow once", "Allow for session", "Deny", "Decline and stop"], "status": "pending"}], …}
+  "method": "select", "title": "pi-sup gate: bash\n\nrun the tests",
+  "options": ["Allow once", "Allow for session", "Deny", "Deny and stop"], "status": "pending"}], …}
 $ pi-sup answer dlg-17961… deny
 {"id": "dlg-17961…", "answer": "Deny", "status": "answered", …}
 $ pi-sup answer dlg-17961… deny
@@ -128,25 +141,19 @@ The first version of this tool lived in tmux: capture the pane, grep for the pro
 That inherits a fatal property of every TUI: **Enter on pi's permission prompt means allow**, so
 any stray keystroke is an approval, and every safety check is a regex over rendered text.
 
-pi exposes `--mode rpc`: JSONL on stdin/stdout. Its permission gate (`@aliou/pi-guardrails`) has an
-explicit RPC path: when `ctx.ui.custom()` is unavailable it calls
-
-```ts
-ctx.ui.select(`Dangerous command: ${reason}\n\n${command}`,
-              ["Allow once", "Allow for session", "Deny", "Decline and stop"])
-```
-
-and **denies by default** if the client never answers. In RPC that arrives as:
+pi exposes `--mode rpc`: JSONL on stdin/stdout. An extension that calls `ctx.ui.select` in RPC mode
+sends the question to the client as a record, and pi-sup's gate does exactly that before each shell
+command:
 
 ```json
 {"type":"extension_ui_request","id":"…","method":"select",
- "title":"Dangerous command: destructive file removal\n\n    sudo rm -rf /",
- "options":["Allow once","Allow for session","Deny","Decline and stop"]}
+ "title":"pi-sup gate: bash\n\ngit push origin main",
+ "options":["Allow once","Allow for session","Deny","Deny and stop"]}
 ```
 
-So the supervisor gets the reason, the exact command and four explicit choices as data, and answers
-with `{"type":"extension_ui_response","id":"…","value":"Deny"}`. Structured in, structured out,
-identical on Linux, macOS and Windows, and it costs one process plus two pipes.
+The supervisor answers with `{"type":"extension_ui_response","id":"…","value":"Deny"}`. Structured
+in, structured out, identical on Linux, macOS and Windows, and it costs one process plus two pipes.
+To see what pi is doing, as tmux used to show, run `pi-sup watch`.
 
 ## Design
 
@@ -156,18 +163,16 @@ identical on Linux, macOS and Windows, and it costs one process plus two pipes.
   created `0700` and holds, per name, `<name>.state.json` (the loopback port and a random 192-bit
   token), `<name>.log` (pi's stderr) and `<name>.daemon.log` (the daemon's own output), all `0600`.
   Every CLI call is one authenticated JSON request.
-- **The refusal floor.**
-  - `policy`: a denylist of catastrophic spellings (sudo/su/doas, `curl|sh`, `rm -rf /|/*|~|..`,
-    `dd of=/dev/`, `mkfs`, `find -delete`, `.env`/`.ssh`/keys, force-push, `reset --hard`,
-    publishes, `pi-sup` itself, plus the Windows set: `iwr|iex`, `certutil -urlcache`, recursive
-    deletes at a drive root, `Set-ExecutionPolicy`, `reg … HKLM`, `netsh advfirewall`,
-    `schtasks /create`, `vssadmin`, `new-localuser`, writes into `C:\Windows`). Matched
-    case-insensitively against both the newline-flattened and newline-stripped dialog text, so a
-    wrapped command still matches.
-  - **Deny by default.** When a dialog matches the denylist, or carries no readable text at all,
-    only refusal-shaped answers (or `--cancel`) are accepted; no wording of an allow gets through. A
-    denylisted dialog is auto-denied without asking (`--no-auto-deny` leaves it pending instead).
-  - The **agent's judgment**, which the denylist does not replace.
+- **The gate asks; the supervisor decides.** Every shell command reaches the supervising agent,
+  which already knows the task and judges the command in that context. pi-sup does not try to
+  second-guess it with a long list of patterns.
+- **The floor.** Six rules cover commands that no supervisor should approve unattended: privilege
+  escalation (`sudo`, `su`, `doas`, `runas`), running downloaded code (`curl … | sh`,
+  `sh -c "$(curl …)"`, `irm … | iex`), recursive deletes of `/`, `~` or a drive root, force
+  pushes, package publishes, and `pi-sup` itself (so the worker cannot answer its own dialogs).
+  A dialog that matches, or has no readable text, takes only a refusal: `deny`, `stop`, `no` or
+  `--cancel`. By default pi-sup denies it at once without asking (`--no-auto-deny` leaves it
+  pending for a human). The floor is a backstop for a supervisor's mistake, not a sandbox.
 - **State from events, not from pixels.** `agent_start`/`agent_end`/`agent_settled` drive
   `working`/`idle`; `get_state` supplies model and session id; dialogs are tracked by id until
   answered or expired. `status` is a snapshot; `wait --until settled|idle|dialog` blocks on the same
@@ -188,8 +193,9 @@ identical on Linux, macOS and Windows, and it costs one process plus two pipes.
 | `--bin` | pi binary (default `$PI_SUP_BIN` or `pi`) |
 | `--idle-min` | idle minutes before a nudge (0 = off) |
 | `--nudge` | nudge text override |
-| `--no-auto-deny` | leave denylisted dialogs pending for a human instead of auto-denying |
-| `-- <args>` | everything after `--` is passed to pi (`--no-session`, `--model …`, `-e …`) |
+| `--no-auto-deny` | leave dialogs that break the floor pending for a human instead of auto-denying |
+| `--no-gate` | do not load the built-in gate (use only with your own permission extension) |
+| `-- <args>` | everything after `--` is passed to pi (`--no-session`, `--no-extensions`, `--model …`, `--thinking …`) |
 
 Environment: `PI_SUP_STATE` (state dir), `PI_SUP_BIN` (pi binary).
 
@@ -199,7 +205,7 @@ Environment: `PI_SUP_STATE` (state dir), `PI_SUP_BIN` (pi binary).
 make ci      # gofmt check, vet, tests, build, cross-builds for linux/arm64, windows/amd64, darwin/arm64
 make race    # the test suite under -race
 make smoke   # live: real pi, start → status → log → stop
-PI_SUP_SMOKE_PROMPT=1 make smoke   # + one real model turn whose sudo command must be auto-denied
+PI_SUP_SMOKE_PROMPT=1 make smoke   # + one real model turn whose sudo command must be auto-denied by the gate
 make release VERSION=vX.Y.Z        # six static binaries + SHA256SUMS in dist/
 ```
 
@@ -209,23 +215,28 @@ standard library, and the binary is `CGO_ENABLED=0` and static, so the Windows b
 
 The test suite drives a **fake pi**, a real subprocess speaking the same protocol, through the
 daemon: prompt → dialog → answer → settled, auto-deny, refused allows, unknown dialog ids, dialog
-expiry, shutdown ordering, malformed and oversized records, and pi exiting mid-call.
+expiry, shutdown ordering, malformed and oversized records, and pi exiting mid-call. A contract test
+checks that the gate extension and the Go code use the same labels. On Windows, CI also checks that
+the job object reaches a grandchild. [`docs/windows-checklist.md`](docs/windows-checklist.md) is the
+manual check for a real Windows machine.
 
 ## Security
 
-Read [SECURITY.md](SECURITY.md). Short version: the denylist and deny-by-default answer path guard
-against a supervisor approving something catastrophic. They are not a sandbox, and the model still
-runs commands with your privileges.
+Read [SECURITY.md](SECURITY.md). Short version: the gate makes every shell command wait for the
+supervisor, and the floor stops a supervisor from approving the worst of them. Neither is a sandbox.
+pi's other tools (`write`, `edit`) are not gated, and the model still runs with your privileges.
 
 ## Status
 
-Unproven end to end: no live guardrails permission dialog has yet been observed travelling from a
-real pi through pi-sup and back. The dialog path is covered only by the fake-pi tests.
-`PI_SUP_SMOKE_PROMPT=1 make smoke` is the check that would close that gap, on a machine with pi,
-the guardrails extension and a working model.
+Unproven end to end: the built-in gate has not yet been run inside a real pi. The dialog path is
+covered by the fake-pi tests and by a test that the extension and the Go code agree on the labels.
+`PI_SUP_SMOKE_PROMPT=1 make smoke` is the check that would close that gap, on a machine with pi and
+a working model.
 
-If pi crashes at startup in RPC mode with a large extension set, run it with `--no-extensions` plus
-`-e` for the extensions you need; the smoke script does exactly that.
+If pi crashes at startup in RPC mode with a large extension set, start it with
+`-- --no-extensions`. The gate still loads, because `-e` extensions are not affected by that flag.
+This also keeps pi's memory use down, and it avoids a second permission extension asking about the
+same command.
 
 ## License
 

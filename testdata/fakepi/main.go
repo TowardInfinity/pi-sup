@@ -7,7 +7,7 @@
 //
 // Prompts that begin with "slow:" make it stay streaming for a moment so the tests can catch it
 // mid-run. Prompts that begin with "danger:" open a dialog whose title contains the rest of the
-// text, which is how the denylist tests get a dangerous command into a dialog title. Prompts that
+// text, which is how the floor tests get a dangerous command into a dialog title. Prompts that
 // begin with "fast:" start and settle the run right behind the reply.
 package main
 

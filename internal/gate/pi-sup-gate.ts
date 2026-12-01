@@ -32,8 +32,8 @@ export default function piSupGate(pi: any) {
       return;
     }
     if (selection === DENY_STOP) {
-      ctx.abort();
-      return { block: true, reason: "The supervisor denied this command and stopped the run." };
+      // terminate ends the run once this batch of tool calls is done (pi docs: extensions.md, tool_call)
+      return { block: true, terminate: true, reason: "The supervisor denied this command and stopped the run." };
     }
     // Deny, a cancelled dialog, and anything unexpected all block: no answer is not an allow.
     return { block: true, reason: "The supervisor denied this command." };

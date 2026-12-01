@@ -2,17 +2,38 @@
 
 ## Unreleased
 
+### Changed (breaking)
+
+- **pi-sup brings its own permission gate.** A small pi extension is compiled into the binary;
+  `start` writes it to the state directory and loads it with `pi -e`. Every `bash` and
+  `powershell` call becomes one dialog with fixed options: Allow once, Allow for session, Deny,
+  Deny and stop. `@aliou/pi-guardrails` is no longer needed. `--no-gate` turns the gate off.
+- **No more label guessing.** `once`, `session`, `deny` and `stop` map to exactly one gate option.
+  A dialog from another extension takes `#INDEX` or its exact option text only. A bare number is
+  no longer an index; use `#N`.
+- **The denylist is now a six-rule floor:** privilege escalation, running downloaded code
+  (including through `$(…)`, backticks and `irm … | iex`), recursive deletes of `/`, `~` or a drive
+  root, force pushes, package publishes, and `pi-sup` itself. Everything else is the supervisor's
+  call. A dialog that breaks the floor takes only `deny`, `stop`, `no` or `--cancel`, and is
+  auto-denied unless `--no-auto-deny`.
+- `dialogs` reports the matched rule as `floor_rule` (was `denylist_match`).
+
+### Added
+
+- **`pi-sup watch`** follows the event log live, one line per event (`--json` for JSONL, `-n` for
+  history, `--deltas` for streamed partials), and exits 0 when the daemon stops. Log records carry
+  a `seq` number, and the control protocol has an `events` long-poll.
+- **Windows: pi runs in a job object** with `KILL_ON_JOB_CLOSE`. pi and everything it starts end
+  when the daemon exits, a crash or `Stop-Process -Force` included, and cleanup after pi exits
+  reaches its leftover children without touching a reused PID.
+- `docs/windows-checklist.md`: the manual check for a real Windows machine.
+- `make smoke` uses the built-in gate. With `PI_SUP_SMOKE_PROMPT=1` it checks that a floor command
+  is auto-denied and that an ordinary command waits for the answer, then runs.
+
 ### Security
 
-- **An allow option that contains a refusal word is still an allow.** "Allow (no sandbox)",
-  "Yes, never ask again" and "Allow, no more prompts" used to count as refusals, so the deny-only
-  gate accepted them on a denylisted or unreadable dialog, and `deny` could select one. An option
-  with an allow word (allow, yes, approve, run, always, …) is now never a refusal; use `--cancel`
-  when the wording is mixed.
-- **Auto-deny picks a refusal with the same classifier as `deny`**, not the first option that
-  contains the letters "deny". It also checks the options, not only the title and message.
-- **Denylist:** downloads run through command substitution (`sh -c "$(curl …)"`,
-  `eval "$(wget …)"`, backticks, `$(irm …)`).
+- **Auto-deny checks the options too**, not only the title and message, and on a gate dialog it
+  answers Deny.
 - **`--name` must be a plain file name** (`A-Z a-z 0-9 . _ -`, up to 64 characters). `../x` used to
   put the state file outside the state directory.
 - **Windows: no `taskkill /T /F` on a PID that pi no longer owns.** The cleanup after pi exited

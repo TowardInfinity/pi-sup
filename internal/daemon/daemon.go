@@ -59,8 +59,8 @@ type Dialog struct {
 	Message  string    `json:"message,omitempty"`
 	Options  []string  `json:"options,omitempty"`
 	OpenedAt time.Time `json:"opened_at"`
-	Denied   string    `json:"denylist_match,omitempty"`
-	Status   string    `json:"status"` // pending | answered | auto-denied
+	Denied   string    `json:"floor_rule,omitempty"` // the floor rule that auto-denied it
+	Status   string    `json:"status"`               // pending | answered | auto-denied
 	Answer   string    `json:"answer,omitempty"`
 }
 
@@ -488,7 +488,7 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 		dg.Answer = "denied"
 		payload := denyValue(dg)
 		go d.respond(dg.ID, payload)
-		d.logf("auto-denied dialog %s (denylist): %s", dg.ID, oneLine(dg.Title))
+		d.logf("auto-denied dialog %s (floor rule %q): %s", dg.ID, m, oneLine(dg.Title))
 	}
 }
 
@@ -722,10 +722,8 @@ func (d *Daemon) Answer(id, choice string) (Dialog, error) {
 
 // AnswerWith answers one dialog.
 //
-// The safety rule is deny-by-default: when the dialog matches the denylist, or carries no text at
-// all, the only answers accepted are deny-shaped ones (or a cancel). Checking "does the chosen
-// option contain the word allow" was the wrong way round — an option worded "Yes", "Run" or
-// "Approve" would have slipped through.
+// buildAnswer holds the rules: when the dialog breaks the floor or carries no text at all, only a
+// refusal or a cancel is accepted.
 //
 // The claim is atomic: the dialog is marked "answering" under the same lock that finds it
 // pending, so two concurrent answers cannot both reach pi, and a failed write puts it back.

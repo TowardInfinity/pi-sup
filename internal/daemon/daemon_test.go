@@ -105,8 +105,8 @@ func TestPromptDialogAnswer(t *testing.T) {
 	}
 }
 
-// A dialog whose text hits the denylist is denied without asking anybody.
-func TestDenylistAutoDeny(t *testing.T) {
+// A dialog whose text breaks the floor is denied without asking anybody.
+func TestFloorAutoDeny(t *testing.T) {
 	d, _ := startDaemon(t, buildFakePi(t))
 
 	if _, err := d.Prompt(context.Background(), "danger: sudo rm -rf /", ""); err != nil {
@@ -129,12 +129,12 @@ func TestDenylistAutoDeny(t *testing.T) {
 		return false
 	})
 	if len(d.Status().Pending) != 0 {
-		t.Fatal("a denylisted dialog must never sit pending for a human to rubber-stamp")
+		t.Fatal("a dialog that breaks the floor must never sit pending for a human to rubber-stamp")
 	}
 }
 
-// The daemon refuses to allow a denylisted command even when the supervisor asks for it.
-func TestAnswerDenylistedIsRefused(t *testing.T) {
+// The daemon refuses to allow a command that breaks the floor even when the supervisor asks for it.
+func TestAnswerBreakingTheFloorIsRefused(t *testing.T) {
 	// Auto-deny off, so the dialog stays pending and can be attacked directly.
 	d2, _ := startDaemonWith(t, buildFakePi(t), true)
 	if _, err := d2.Prompt(context.Background(), "danger: git push --force origin main", ""); err != nil {
@@ -143,7 +143,7 @@ func TestAnswerDenylistedIsRefused(t *testing.T) {
 	waitFor(t, "dialog", func() bool { return len(d2.Status().Pending) == 1 })
 	dg := d2.Status().Pending[0]
 	if _, err := d2.Answer(dg.ID, "once"); err == nil || !strings.Contains(err.Error(), "floor rule") {
-		t.Fatalf("allow of a denylisted command was not refused: %v", err)
+		t.Fatalf("allow of a floor command was not refused: %v", err)
 	}
 	if _, err := d2.Answer(dg.ID, "deny"); err != nil {
 		t.Fatalf("deny should always work: %v", err)

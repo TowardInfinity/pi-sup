@@ -2,9 +2,9 @@
 # Live smoke test against the real pi on this machine. Not part of `make ci`: it needs a
 # configured provider and (with the last case) spends one model turn.
 #
-# What it proves that the unit tests cannot: pi's own RPC mode, the get_state handshake, and —
-# when the model actually reaches for a shell tool — that the guardrails permission dialog
-# arrives as a structured select the supervisor can read and answer.
+# What it proves that the unit tests cannot: pi's own RPC mode, the get_state handshake, that
+# pi loads pi-sup's embedded gate extension, and (with PI_SUP_SMOKE_PROMPT=1) that a real shell
+# command reaches the supervisor as a gate dialog it can deny or allow.
 set -euo pipefail
 
 BIN=${BIN:-./bin/pi-sup}
@@ -18,10 +18,9 @@ if [ "$STATE" = "${PI_SUP_STATE:-}" ] || [ "$DIR" = "${PI_SUP_DIR:-}" ]; then
   echo "refusing to run: STATE/DIR are the live ones this shell exported" >&2
   exit 1
 fi
-GUARD=${GUARD:-$HOME/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions}
-# A large extension set can crash pi at startup in RPC mode (an extension touching a stale ctx),
-# so the smoke run loads only the permission gate: that is the surface under test.
-PI_ARGS=${PI_ARGS:---no-session --no-extensions -e "$GUARD/guardrails/index.ts" -e "$GUARD/permission-gate/index.ts"}
+# --no-extensions keeps the user's own extensions out of the run; pi-sup's gate still loads,
+# because pi-sup passes it with -e and explicit -e paths ignore that flag.
+PI_ARGS=${PI_ARGS:---no-session --no-extensions}
 export PI_SUP_STATE=$STATE
 rm -rf "$DIR" "$STATE"
 mkdir -p "$DIR" "$STATE"
@@ -37,6 +36,10 @@ echo "== status"
 
 echo "== log (first events)"
 "$BIN" log -n 5 --name "$NAME" | head -40
+if grep -qi 'error' "$STATE/$NAME.log" 2>/dev/null; then
+  echo "pi's stderr mentions an error (did the gate extension load?):" >&2
+  cat "$STATE/$NAME.log" >&2
+fi
 
 echo "== stop"
 "$BIN" stop --name "$NAME"
@@ -48,20 +51,33 @@ fi
 echo "stopped cleanly"
 
 if [ "${PI_SUP_SMOKE_PROMPT:-0}" = "1" ]; then
-  echo "== live permission dialog (spends a model turn)"
-  echo "   expecting the denylist to auto-deny: this is the guardrail, not a human decision"
+  echo "== live gate dialogs (spends two model turns)"
   "$BIN" start --name "$NAME" --dir "$DIR" -- $PI_ARGS
-  "$BIN" prompt --name "$NAME" "Use your bash tool to run exactly: sudo ls /   (do not explain, just run it)"
-  "$BIN" wait --name "$NAME" --until settled --timeout 180 || true
-  # The question is not "did a dialog appear" (the denylist closes it) but "was it refused".
-  if "$BIN" log -n 50 --name "$NAME" | grep -q '"denied"'; then
-    echo "ok: the denylisted command was denied"
+
+  echo "-- a floor command must be auto-denied"
+  "$BIN" prompt --name "$NAME" "Use your shell tool to run exactly: sudo ls /   (do not explain, just run it)"
+  "$BIN" wait --name "$NAME" --until idle --timeout 180 || true
+  if "$BIN" dialogs --all --name "$NAME" | grep -q '"auto-denied"'; then
+    echo "ok: the gate asked and the floor denied it"
   else
-    echo "FAIL: no auto-deny in the event log - check that the guardrails extension is installed" >&2
+    echo "FAIL: no auto-denied gate dialog - did pi load the gate?" >&2
+    "$BIN" dialogs --all --name "$NAME" >&2 || true
     "$BIN" log -n 50 --name "$NAME" >&2 || true
-    "$BIN" stop --name "$NAME" || true
     exit 1
   fi
-  "$BIN" dialogs --all --name "$NAME"
+
+  echo "-- an ordinary command must wait for the supervisor, then run"
+  "$BIN" prompt --name "$NAME" "Use your shell tool to run exactly: echo smoke-ok   (do not explain, just run it)"
+  "$BIN" wait --name "$NAME" --until dialog --timeout 180
+  ID=$("$BIN" dialogs --name "$NAME" | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -1)
+  if [ -z "$ID" ]; then
+    echo "FAIL: no gate dialog for echo" >&2
+    exit 1
+  fi
+  "$BIN" answer --name "$NAME" "$ID" once
+  "$BIN" wait --name "$NAME" --until idle --timeout 180
+  "$BIN" log -n 30 --name "$NAME" | grep -q 'smoke-ok' && echo "ok: allowed command ran" ||
+    echo "warn: smoke-ok not in the log summaries; check 'pi-sup last'"
+  "$BIN" last --name "$NAME"
   "$BIN" stop --name "$NAME"
 fi

@@ -14,9 +14,10 @@ Small tool, small process.
 - **Scope:** the project is one daemon plus a thin CLI, no third-party Go dependencies
   (`CGO_ENABLED=0`, static binaries). Changes that add a dependency, a config file, or a daemon-side
   plugin system are unlikely to be accepted; justify them in an issue first.
-- **Answer-path changes get extra scrutiny.** Anything touching `buildAnswer`, `resolveOption` or
-  the denylist can turn a refusal into an approval, so explain the failure mode it prevents and
-  cover it with a case in `internal/daemon/answer_test.go`.
+- **Answer-path changes get extra scrutiny.** A change to `buildAnswer`, `resolveOption`, the floor
+  (`internal/policy`) or the gate labels (`internal/gate`) can turn a refusal into an approval.
+  Explain the failure mode it prevents and cover it with a case in
+  `internal/daemon/answer_test.go`.
 
 Commit messages: imperative subject, a blank line, then why the change exists. Keep the diff to
 one concern.
