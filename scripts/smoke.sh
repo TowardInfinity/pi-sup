@@ -12,8 +12,8 @@ NAME=smoke-$$
 DIR=${DIR:-/tmp/pi-sup-smoke}
 STATE=${PI_SUP_STATE:-/tmp/pi-sup-smoke-state}
 GUARD=${HOME}/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions
-# pi crashes in RPC mode with the full extension set on toin (session-recap holds a stale ctx),
-# so the smoke runs with only the permission gate loaded: that is the surface under test.
+# A large extension set can crash pi at startup in RPC mode (an extension touching a stale ctx),
+# so the smoke run loads only the permission gate: that is the surface under test.
 PI_ARGS=${PI_ARGS:---no-session --no-extensions -e "$GUARD/guardrails/index.ts" -e "$GUARD/permission-gate/index.ts"}
 export PI_SUP_STATE=$STATE
 rm -rf "$DIR" "$STATE"

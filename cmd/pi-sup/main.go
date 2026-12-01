@@ -50,9 +50,11 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
   pi-sup stop   [--name NAME]
+  pi-sup version
   pi-sup serve  (foreground; what start spawns)
 
-Exit codes: 0 ok, 1 usage, 2 refused/nothing to do, 3 no daemon, 4 policy refusal.
+Exit codes: 0 ok, 1 usage, 2 nothing pending/refused, 3 no daemon, 4 policy or token
+refusal, 5 pi died mid-request.
 `
 
 // exit codes
