@@ -103,7 +103,7 @@ Get-Process ping -ErrorAction SilentlyContinue         # nothing: the job took p
 ```
 
 - If `ping` is still running, the job object did not hold pi's tree. Note the output of
-  `pi-sup.daemon.log` and kill `ping` by hand.
+  `pi.daemon.log` in `$env:PI_SUP_STATE` and kill `ping` by hand.
 - pi's own `node` process for this run must be gone too. Other node processes on the machine are
   not affected.
 

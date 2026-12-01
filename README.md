@@ -233,10 +233,18 @@ covered by the fake-pi tests and by a test that the extension and the Go code ag
 `PI_SUP_SMOKE_PROMPT=1 make smoke` is the check that would close that gap, on a machine with pi and
 a working model.
 
-If pi crashes at startup in RPC mode with a large extension set, start it with
-`-- --no-extensions`. The gate still loads, because `-e` extensions are not affected by that flag.
-This also keeps pi's memory use down, and it avoids a second permission extension asking about the
-same command.
+## Choosing pi's extensions
+
+The gate always loads, because pi keeps `-e` extensions even with `--no-extensions`. What else pi
+loads is your choice, and it is a trade-off:
+
+| Start | You get | You give up |
+|---|---|---|
+| `-- --no-extensions` | Every shell command is gated. Less memory. No second permission extension asking about the same command. Fewer startup crashes in RPC mode. | Extensions from your pi config: sub-agents (pi-subagents), provider extensions (some models disappear), pstack's extension (its skills still load). |
+| no flag | Your normal pi, sub-agents and pstack included. | **Sub-agents are not gated.** pi-subagents runs a child inside the parent pi process (or in a detached runner), and the child does not load `-e` extensions, so its shell commands run without asking pi-sup. If `@aliou/pi-guardrails` is also installed, it adds its own dialogs, which pi-sup answers only by `#INDEX` or exact text. |
+
+Use `--no-extensions` for unattended work, and use the full set only when you need sub-agents
+and accept that their commands are not gated.
 
 ## License
 
