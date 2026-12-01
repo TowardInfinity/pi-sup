@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Agent integrations**, because the tool had none: a Claude Code skill (`pi-supervisor`) with a
+  `/pi` command and an installer, and an `AGENTS.md` block for Codex/opencode. Both encode the same
+  policy — deny by default, allow only the project-local cases, unsure means deny and ask.
+- `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, a CI workflow (ubuntu/macos/windows, `-race`,
+  six release targets), and a README with an install section and the pi prerequisite.
+- `install.ps1` works for every target: it appended `.exe` unconditionally (a `linux-arm64` install
+  fetched a 404 page), always named the destination `pi-sup.exe`, left the file non-executable, and
+  ignored `PI_SUP_VERSION` / `PI_SUP_BIN_DIR`.
+- Tests build the fake pi with `.exe` on Windows, which the new CI caught.
+
 ## v0.1.1
 
 Fixes the findings of an independent review of v0.1.0, one of which was a blocker.

@@ -6,7 +6,9 @@ Small tool, small process.
   reproduces it (`start` → … → the command that misbehaved). Log excerpts from
   `<state dir>/<name>.log` and `<name>.daemon.log` help; strip secrets and absolute home paths first.
 - **Security:** do not open a public issue — see [SECURITY.md](SECURITY.md).
-- **Pull requests:** `make ci` must pass and `make race` must stay clean. Add a test that fails
+- **Pull requests:** `make ci` must pass and `make race` must stay clean. CI runs the tests on Linux and Windows for every
+push; the macOS test job runs on a weekly schedule and on demand, because on the free plan macOS
+runners queue and get cancelled.. Add a test that fails
   before your change; the fake pi under `testdata/fakepi` is the intended place to simulate protocol
   behavior rather than mocking the daemon.
 - **Scope:** the project is one daemon plus a thin CLI, no third-party Go dependencies

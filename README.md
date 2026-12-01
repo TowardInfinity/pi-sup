@@ -70,6 +70,22 @@ pi-sup answer --name a <id-a> deny
 A dialog id belonging to another instance is rejected (`exit 2`). Give each agent its own git
 worktree if they edit the same repository — pi-sup isolates the supervisors, not the files.
 
+## Integrations
+
+The supervisor is an ordinary CLI — JSON out, honest exit codes — so an agent drives it with shell
+commands. Wiring for the common ones ships here:
+
+- **Claude Code** — a `pi-supervisor` skill plus a `/pi` command:
+  ```sh
+  ./integrations/claude-code/install.sh     # copies into ${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  ```
+  Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and re-arms
+  the watcher.
+- **Codex and opencode** — append [`integrations/AGENTS.md`](integrations/AGENTS.md) to the
+  supervised repo's `AGENTS.md` (or Codex's `~/.codex/AGENTS.md`).
+- **Anything else** — `pi-sup status` / `dialogs` / `answer` is the whole contract; see
+  [`integrations/README.md`](integrations/README.md) for the policy the shipped ones encode.
+
 ## Why RPC instead of tmux
 
 The first version of this tool lived in tmux: capture the pane, grep for the prompt, send `y`.
