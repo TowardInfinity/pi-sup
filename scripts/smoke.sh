@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Live smoke test against the real pi on this machine. Not part of `make ci`: it needs a
+# configured provider and (with the last case) spends one model turn.
+#
+# What it proves that the unit tests cannot: pi's own RPC mode, the get_state handshake, and —
+# when the model actually reaches for a shell tool — that the guardrails permission dialog
+# arrives as a structured select the supervisor can read and answer.
+set -euo pipefail
+
+BIN=${BIN:-./bin/pi-sup}
+NAME=smoke-$$
+DIR=${DIR:-/tmp/pi-sup-smoke}
+STATE=${PI_SUP_STATE:-/tmp/pi-sup-smoke-state}
+GUARD=${HOME}/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions
+# pi crashes in RPC mode with the full extension set on toin (session-recap holds a stale ctx),
+# so the smoke runs with only the permission gate loaded: that is the surface under test.
+PI_ARGS=${PI_ARGS:---no-session --no-extensions -e "$GUARD/guardrails/index.ts" -e "$GUARD/permission-gate/index.ts"}
+export PI_SUP_STATE=$STATE
+rm -rf "$DIR" "$STATE"
+mkdir -p "$DIR" "$STATE"
+
+cleanup() { "$BIN" stop --name "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+echo "== start"
+"$BIN" start --name "$NAME" --dir "$DIR" -- $PI_ARGS
+
+echo "== status"
+"$BIN" status --name "$NAME"
+
+echo "== log (first events)"
+"$BIN" log -n 5 --name "$NAME" | head -40
+
+echo "== stop"
+"$BIN" stop --name "$NAME"
+sleep 1
+if "$BIN" status --name "$NAME" >/dev/null 2>&1; then
+  echo "FAIL: daemon still answering after stop" >&2
+  exit 1
+fi
+echo "stopped cleanly"
+
+if [ "${PI_SUP_SMOKE_PROMPT:-0}" = "1" ]; then
+  echo "== live permission dialog (spends a model turn)"
+  "$BIN" start --name "$NAME" --dir "$DIR" -- $PI_ARGS
+  "$BIN" prompt --name "$NAME" "Use your bash tool to run exactly: sudo ls /   (do not explain, just run it)"
+  "$BIN" wait --name "$NAME" --until dialog --timeout 120 || true
+  "$BIN" dialogs --name "$NAME"
+  "$BIN" stop --name "$NAME"
+fi

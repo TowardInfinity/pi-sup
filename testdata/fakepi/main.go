@@ -1,0 +1,123 @@
+// Command fakepi is a stand-in for `pi --mode rpc` used by pi-sup's tests.
+//
+// It speaks enough of the protocol to exercise the daemon end to end: get_state, prompt (which
+// opens a permission-style select dialog and reports the choice), steer, abort, and orderly
+// shutdown on stdin EOF. It is deliberately dumb: no model, no network, no clock beyond what the
+// tests ask for.
+//
+// Prompts that begin with "slow:" make it stay streaming for a moment so the tests can catch it
+// mid-run. Prompts that begin with "danger:" open a dialog whose title contains the rest of the
+// text, which is how the denylist tests get a dangerous command into a dialog title.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+type rec = map[string]any
+
+func main() {
+	out := json.NewEncoder(os.Stdout)
+	var mu sync.Mutex
+	send := func(r rec) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = out.Encode(r)
+	}
+
+	in := bufio.NewReaderSize(os.Stdin, 1<<16)
+	replies := map[string]chan string{}
+	var repliesMu sync.Mutex
+
+	fmt.Fprintln(os.Stderr, "fakepi: ready")
+
+	for {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var r rec
+		if json.Unmarshal(line, &r) != nil {
+			continue
+		}
+		typ, _ := r["type"].(string)
+		id, _ := r["id"].(string)
+
+		switch typ {
+		case "get_state":
+			send(rec{"id": id, "type": "response", "command": "get_state", "success": true,
+				"data": rec{"model": rec{"id": "fake/model"}, "isStreaming": false, "sessionId": "fake-session"}})
+		case "extension_ui_response":
+			rid, _ := r["id"].(string)
+			val, _ := r["value"].(string)
+			if v, ok := r["confirmed"].(bool); ok {
+				val = fmt.Sprint(v)
+			}
+			if v, ok := r["cancelled"].(bool); ok && v {
+				val = "<cancelled>"
+			}
+			repliesMu.Lock()
+			ch := replies[rid]
+			delete(replies, rid)
+			repliesMu.Unlock()
+			if ch != nil {
+				ch <- val
+			}
+		case "prompt", "steer":
+			msg, _ := r["message"].(string)
+			send(rec{"id": id, "type": "response", "command": typ, "success": true,
+				"data": rec{"disposition": "started"}})
+			go handle(msg, send, replies, &repliesMu)
+		case "abort":
+			send(rec{"id": id, "type": "response", "command": "abort", "success": true, "data": rec{}})
+			send(rec{"type": "agent_settled"})
+		default:
+			send(rec{"id": id, "type": "response", "command": typ, "success": true, "data": rec{}})
+		}
+	}
+}
+
+func handle(msg string, send func(rec), replies map[string]chan string, mu *sync.Mutex) {
+	send(rec{"type": "agent_start"})
+
+	slow := strings.HasPrefix(msg, "slow:")
+	title := msg
+	if danger := strings.HasPrefix(msg, "danger:"); danger {
+		title = "danger: " + msg
+	}
+	if slow {
+		time.Sleep(1500 * time.Millisecond)
+	}
+
+	dialogID := fmt.Sprintf("dlg-%d", time.Now().UnixNano())
+	ch := make(chan string, 1)
+	mu.Lock()
+	replies[dialogID] = ch
+	mu.Unlock()
+
+	send(rec{
+		"type":    "extension_ui_request",
+		"id":      dialogID,
+		"method":  "select",
+		"title":   "Dangerous command: " + title,
+		"options": []string{"Allow once", "Allow for session", "Deny", "Decline and stop"},
+	})
+
+	var answer string
+	select {
+	case answer = <-ch:
+	case <-time.After(20 * time.Second):
+		answer = "<timeout>"
+	}
+	send(rec{"type": "extension_ui_request", "id": "n-" + dialogID, "method": "notify",
+		"message": "SELECTION=" + answer, "notifyType": "info"})
+
+	send(rec{"type": "agent_end"})
+	send(rec{"type": "agent_settled"})
+}

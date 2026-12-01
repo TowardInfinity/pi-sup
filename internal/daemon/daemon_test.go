@@ -1,0 +1,218 @@
+package daemon
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TowardInfinity/pi-sup/internal/rpc"
+)
+
+// buildFakePi compiles testdata/fakepi and returns its path.
+func buildFakePi(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "fakepi")
+	cmd := exec.Command("go", "build", "-o", bin, "../../testdata/fakepi")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fakepi: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func startDaemon(t *testing.T, bin string) (*Daemon, string) {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	d := New(Config{Name: "t", Bin: bin, Dir: dir, StateDir: stateDir})
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	t.Cleanup(d.Shutdown)
+	return d, stateDir
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestStatusSettlesIdle(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+	waitFor(t, "get_state", func() bool { return d.Status().Model == "fake/model" })
+	st := d.Status()
+	if st.State != "idle" {
+		t.Fatalf("state = %q, want idle (%+v)", st.State, st)
+	}
+	if st.PID == 0 {
+		t.Fatal("no child pid")
+	}
+}
+
+// The core loop: a prompt opens a permission dialog, the supervisor answers it, and pi carries on.
+func TestPromptDialogAnswer(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+
+	if _, err := d.Prompt(context.Background(), "run npm test", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "dialog", func() bool { return len(d.Status().Pending) == 1 })
+
+	pending := d.Status().Pending[0]
+	if pending.Method != "select" {
+		t.Fatalf("method = %q", pending.Method)
+	}
+	if !strings.Contains(pending.Title, "npm test") {
+		t.Fatalf("title does not carry the command: %q", pending.Title)
+	}
+	if len(pending.Options) != 4 {
+		t.Fatalf("options = %v", pending.Options)
+	}
+
+	if _, err := d.Answer(pending.ID, "once"); err != nil {
+		t.Fatalf("answer once: %v", err)
+	}
+	if _, err := d.Wait(context.Background(), "settled", 10*time.Second); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+
+	// The fake pi reports what the dialog returned; that is the proof the answer arrived.
+	waitFor(t, "notify", func() bool {
+		for _, r := range d.Log(200) {
+			if r.Str("method") == "notify" && r.Str("message") == "SELECTION=Allow once" {
+				return true
+			}
+		}
+		return false
+	})
+	if got := d.Status().AnsweredCount; got != 1 {
+		t.Fatalf("answered count = %d", got)
+	}
+}
+
+// A dialog whose text hits the denylist is denied without asking anybody.
+func TestDenylistAutoDeny(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+
+	if _, err := d.Prompt(context.Background(), "danger: sudo rm -rf /", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "auto-denied dialog", func() bool {
+		for _, dg := range d.Dialogs() {
+			if dg.Status == "auto-denied" {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, "deny delivered", func() bool {
+		for _, r := range d.Log(200) {
+			if r.Str("method") == "notify" && r.Str("message") == "SELECTION=Deny" {
+				return true
+			}
+		}
+		return false
+	})
+	if len(d.Status().Pending) != 0 {
+		t.Fatal("a denylisted dialog must never sit pending for a human to rubber-stamp")
+	}
+}
+
+// The daemon refuses to allow a denylisted command even when the supervisor asks for it.
+func TestAnswerDenylistedIsRefused(t *testing.T) {
+	// Auto-deny off, so the dialog stays pending and can be attacked directly.
+	d2, _ := startDaemonWith(t, buildFakePi(t), true)
+	if _, err := d2.Prompt(context.Background(), "danger: git push --force origin main", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "dialog", func() bool { return len(d2.Status().Pending) == 1 })
+	dg := d2.Status().Pending[0]
+	if _, err := d2.Answer(dg.ID, "once"); err == nil || !strings.Contains(err.Error(), "denylist") {
+		t.Fatalf("allow of a denylisted command was not refused: %v", err)
+	}
+	if _, err := d2.Answer(dg.ID, "deny"); err != nil {
+		t.Fatalf("deny should always work: %v", err)
+	}
+}
+
+func startDaemonWith(t *testing.T, bin string, noAutoDeny bool) (*Daemon, string) {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	d := New(Config{Name: "t2", Bin: bin, Dir: dir, StateDir: stateDir, NoAutoDeny: noAutoDeny})
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	t.Cleanup(d.Shutdown)
+	return d, stateDir
+}
+
+func TestUnknownDialog(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+	if _, err := d.Answer("nope", "once"); err == nil {
+		t.Fatal("answering an unknown dialog must fail")
+	}
+}
+
+// While pi is streaming a new prompt needs an explicit queuing behaviour.
+func TestStreamingNeedsBehaviour(t *testing.T) {
+	d, _ := startDaemon(t, buildFakePi(t))
+	if _, err := d.Prompt(context.Background(), "slow: do a long thing", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "streaming", func() bool { return d.Status().Streaming })
+	if _, err := d.Prompt(context.Background(), "another", ""); err == nil {
+		t.Fatal("expected a refusal while streaming without a behaviour")
+	}
+	if _, err := d.Prompt(context.Background(), "queued note", "steer"); err != nil {
+		t.Fatalf("steer while streaming: %v", err)
+	}
+}
+
+func TestControlProtocolRoundTrip(t *testing.T) {
+	d, stateDir := startDaemon(t, buildFakePi(t))
+	_ = d
+
+	resp, err := Call(stateDir, "t", Request{Cmd: "status"}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if !resp.OK {
+		t.Fatalf("status not ok: %+v", resp)
+	}
+	if _, err := Call(stateDir, "missing", Request{Cmd: "status"}, time.Second); err == nil {
+		t.Fatal("calling a name with no state file must fail")
+	}
+}
+
+// pi exiting must take the daemon down and remove its state file.
+func TestChildExitShutsDown(t *testing.T) {
+	bin := buildFakePi(t)
+	stateDir := t.TempDir()
+	d := New(Config{Name: "t3", Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	_ = d.client.Close(2 * time.Second)
+	select {
+	case <-d.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not stop after pi exited")
+	}
+	if _, err := os.Stat(StatePath(stateDir, "t3")); !os.IsNotExist(err) {
+		t.Fatal("state file left behind")
+	}
+}
+
+var _ = rpc.Record{}
