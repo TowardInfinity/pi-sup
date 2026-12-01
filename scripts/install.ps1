@@ -7,7 +7,7 @@
     published SHA256SUMS, and drops pi-sup.exe next to your other CLIs. Refuses to install if the
     hash does not match.
 
-    irm https://gist.githubusercontent.com/TowardInfinity/b5fdc0f282f934f09f236915d6f540f5/raw/install.ps1 | iex
+    irm https://raw.githubusercontent.com/TowardInfinity/pi-sup/main/scripts/install.ps1 | iex
 
     pi itself is NOT included: npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 
@@ -28,10 +28,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repo = 'TowardInfinity/tools'
+$repo = if ($env:PI_SUP_REPO) { $env:PI_SUP_REPO } else { 'TowardInfinity/pi-sup' }
 
 if (-not $Target) {
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -in @('ARM64')) { 'arm64' } else { 'amd64' }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
     $Target = "windows-$arch"
 }
 if (-not $InstallDir) {
@@ -41,13 +41,12 @@ if (-not $InstallDir) {
 
 if (-not $Version) {
     $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=30" -Headers @{ 'User-Agent' = 'pi-sup-installer' }
-    $latest = $releases | Where-Object { $_.tag_name -like 'pi-sup-v*' } | Select-Object -First 1
+    $latest = $releases | Where-Object { $_.tag_name -like 'v*' } | Select-Object -First 1
     if (-not $latest) { throw "no pi-sup release found in $repo" }
     $Version = $latest.tag_name
 }
 
-# the tag already carries the asset prefix: pi-sup-v0.1.0-windows-amd64.exe
-$asset = "$Version-$Target.exe"
+$asset = "pi-sup-$Version-$Target.exe"
 $base = "https://github.com/$repo/releases/download/$Version"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("pi-sup-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null

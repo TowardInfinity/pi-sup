@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Install pi-sup from its GitHub release, verifying the SHA256 first.
-#   curl -fsSL https://gist.githubusercontent.com/TowardInfinity/b5fdc0f282f934f09f236915d6f540f5/raw/install.sh | bash
-# Optional: PI_SUP_VERSION=pi-sup-v0.1.0, PI_SUP_BIN_DIR=/usr/local/bin
+#   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/pi-sup/main/scripts/install.sh | bash
+# Optional: PI_SUP_VERSION=v0.1.0, PI_SUP_BIN_DIR=/usr/local/bin
 set -euo pipefail
 
-REPO="TowardInfinity/tools"
+REPO="${PI_SUP_REPO:-TowardInfinity/pi-sup}"
 ASSET_PREFIX="pi-sup"
 DEST="${PI_SUP_BIN_DIR:-$HOME/.local/bin}"
 
@@ -27,12 +27,11 @@ esac
 tag="${PI_SUP_VERSION:-}"
 if [ -z "$tag" ]; then
   tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=30" \
-        | grep -o '"tag_name": *"pi-sup-v[^"]*"' | head -1 | sed -E 's/.*"(pi-sup-v[^"]*)"/\1/')
+        | grep -o '"tag_name": *"v[^"]*"' | head -1 | sed -E 's/.*"(v[^"]*)"/\1/')
   [ -n "$tag" ] || { echo "pi-sup install: no pi-sup release found in $REPO" >&2; exit 1; }
 fi
 
-# the tag already carries the asset prefix: pi-sup-v0.1.0-linux-arm64
-asset="$tag-$os-$arch"
+asset="pi-sup-$tag-$os-$arch"
 base="https://github.com/$REPO/releases/download/$tag"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
