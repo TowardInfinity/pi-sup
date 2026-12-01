@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,6 +24,8 @@ type Request struct {
 	Behavior  string `json:"behavior,omitempty"`
 	ID        string `json:"id,omitempty"`
 	Choice    string `json:"choice,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Cancel    bool   `json:"cancel,omitempty"`
 	Until     string `json:"until,omitempty"`
 	N         int    `json:"n,omitempty"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
@@ -54,18 +58,30 @@ func randomToken() string {
 }
 
 func writeState(path string, sf stateFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A predictable name lets another user pre-create the file in a shared directory and read
+	// the token; os.CreateTemp picks an unpredictable one and creates it 0600.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	name := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // readState loads a daemon's state file.
@@ -79,30 +95,59 @@ func readState(path string) (stateFile, error) {
 	return sf, err
 }
 
+// maxRequest bounds one control request. Nothing legitimate is close to this.
+const maxRequest = 1 << 20 // 1 MiB
+
+// maxConns caps simultaneous control connections: without it any local process can open
+// thousands before ever presenting a token.
+const maxConns = 64
+
 // serve accepts control connections until the daemon stops.
 func (d *Daemon) serve() {
+	slots := make(chan struct{}, maxConns)
 	for {
 		conn, err := d.ln.Accept()
 		if err != nil {
 			return
 		}
-		go d.handleConn(conn)
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { <-slots }()
+				d.handleConn(conn)
+			}()
+		default:
+			_ = conn.Close() // over capacity: drop rather than queue
+		}
 	}
 }
 
 func (d *Daemon) handleConn(conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
+
+	// The request must arrive quickly and be small: a stranger must not be able to hold a
+	// connection (or the daemon's memory) open by dribbling bytes.
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 
 	var req Request
-	dec := json.NewDecoder(conn)
+	dec := json.NewDecoder(io.LimitReader(conn, maxRequest))
 	if err := dec.Decode(&req); err != nil {
 		_ = json.NewEncoder(conn).Encode(Response{Error: "bad request: " + err.Error(), Code: 1})
 		return
 	}
-	if req.Token != d.token {
+	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(d.token)) != 1 {
 		_ = json.NewEncoder(conn).Encode(Response{Error: "bad token", Code: 1})
 		return
+	}
+
+	// The request is authenticated, so a long wait gets the longer deadline it needs.
+	if req.Cmd == "wait" {
+		wait := time.Duration(req.TimeoutMS) * time.Millisecond
+		if wait <= 0 {
+			wait = 5 * time.Minute
+		}
+		_ = conn.SetDeadline(time.Now().Add(wait + 30*time.Second))
 	}
 	_ = json.NewEncoder(conn).Encode(d.dispatch(req))
 }
@@ -137,16 +182,20 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		return Response{OK: true, Data: resp.Obj("data")}
 	case "answer":
-		dg, err := d.Answer(req.ID, req.Choice)
+		dg, err := d.AnswerWith(req.ID, AnswerOpts{Choice: req.Choice, Value: req.Value, Cancel: req.Cancel})
 		switch {
 		case errors.Is(err, ErrNoDialog):
 			return Response{Error: "no pending dialog with that id", Code: 2}
 		case errors.Is(err, ErrPolicy):
 			return Response{Error: err.Error(), Code: 4}
+		case errors.Is(err, ErrUsage):
+			return Response{Error: err.Error(), Code: 1}
 		case err != nil:
-			return Response{Error: err.Error(), Code: 4}
+			return Response{Error: err.Error(), Code: 5}
 		}
 		return Response{OK: true, Data: dg}
+	case "last":
+		return Response{OK: true, Data: map[string]string{"text": d.LastAssistantText()}}
 	case "wait":
 		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 		if timeout <= 0 {

@@ -26,6 +26,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,7 +46,8 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup steer  <message> [--name NAME]
   pi-sup abort  [--name NAME]
   pi-sup dialogs [--name NAME]
-  pi-sup answer <dialog-id> <once|session|deny|stop|yes|no|INDEX|exact option> [--name NAME]
+  pi-sup answer <dialog-id> [once|session|deny|stop|yes|no|#INDEX|exact option] [--value TEXT] [--cancel]
+  pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
   pi-sup stop   [--name NAME]
   pi-sup serve  (foreground; what start spawns)
@@ -85,6 +88,8 @@ func main() {
 		err = cmdCall(args, daemon.Request{Cmd: "stop"}, 30*time.Second)
 	case "log":
 		err = cmdLog(args)
+	case "last":
+		err = cmdLast(args)
 	case "wait":
 		err = cmdWait(args)
 	case "prompt", "send":
@@ -251,29 +256,35 @@ func cmdServe(args []string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sig
-		cancel()
-	}()
 
 	d := daemon.New(cfg)
 	if err := d.Start(ctx); err != nil {
 		return err
 	}
+
+	// A signal must actually stop the daemon: catching it without acting turned Ctrl+C and
+	// `kill` into no-ops that left pi running unsupervised.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		cancel()
+		d.Stop("signal")
+	}()
 	fmt.Fprintf(os.Stderr, "pi-sup: serving %q (pi in %s)\n", cfg.Name, cfg.Dir)
 	<-d.Done()
 	return nil
 }
 
 func cmdCall(args []string, req daemon.Request, timeout time.Duration) error {
-	name, rest, err := nameFlags(req.Cmd, args)
+	pos, f, err := parseArgs(args, []string{"name"}, nil)
 	if err != nil {
-		return err
+		return fail(exitUsage, "%v", err)
 	}
-	_ = rest
-	resp, err := daemon.Call(stateDir(), name, req, timeout)
+	if len(pos) > 0 {
+		return fail(exitUsage, "%s takes no arguments (flags: --name)", req.Cmd)
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), req, timeout)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
 	}
@@ -284,60 +295,150 @@ func cmdCall(args []string, req daemon.Request, timeout time.Duration) error {
 }
 
 func cmdLog(args []string) error {
-	fs := flag.NewFlagSet("log", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	n := fs.Int("n", 20, "number of records")
-	name := fs.String("name", "pi", "instance name")
-	if err := fs.Parse(args); err != nil {
+	pos, f, err := parseArgs(args, []string{"n", "name"}, nil)
+	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	resp, err := daemon.Call(stateDir(), *name, daemon.Request{Cmd: "log", N: *n}, 0)
+	if len(pos) > 0 {
+		return fail(exitUsage, "usage: pi-sup log [-n N]")
+	}
+	n, err := f.num("n", 20)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "log", N: n}, 0)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
 	}
 	if !resp.OK {
-		return fail(exitNothing, "%s", resp.Error)
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
 	return printJSON(resp.Data)
 }
 
+// --- argument parsing -------------------------------------------------------------------------
+//
+// Go's flag package stops at the first positional argument, so `prompt "do X" --behavior
+// followUp` silently dropped the flag and `answer <id> deny --name other` went to the wrong
+// instance. These helpers pull known flags out of anywhere in the argument list instead.
+
+type flags struct {
+	vals  map[string]string
+	bools map[string]bool
+}
+
+func (f flags) str(name, def string) string {
+	if v, ok := f.vals[name]; ok {
+		return v
+	}
+	return def
+}
+
+func (f flags) num(name string, def int) (int, error) {
+	v, ok := f.vals[name]
+	if !ok {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("--%s expects a number, got %q", name, v)
+	}
+	return n, nil
+}
+
+func (f flags) flag(name string) bool { return f.bools[name] }
+
+// parseArgs splits args into positionals and known flags. A flag is --name value or --name=value;
+// --name is a boolean when its name is in boolNames. Unknown flags are an error, not a silent
+// pass-through, and "--" ends flag parsing so a message can start with a dash.
+func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, error) {
+	f := flags{vals: map[string]string{}, bools: map[string]bool{}}
+	isValue := map[string]bool{}
+	for _, n := range valueNames {
+		isValue[n] = true
+	}
+	isBool := map[string]bool{}
+	for _, n := range boolNames {
+		isBool[n] = true
+	}
+
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
+			continue
+		}
+		name := strings.TrimLeft(a, "-")
+		val := ""
+		hasVal := false
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name, val, hasVal = name[:eq], name[eq+1:], true
+		}
+		switch {
+		case isBool[name]:
+			b := true
+			if hasVal {
+				b = val == "true" || val == "1" || val == "yes"
+			}
+			f.bools[name] = b
+		case isValue[name]:
+			if !hasVal {
+				if i+1 >= len(args) {
+					return nil, f, fmt.Errorf("--%s needs a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			f.vals[name] = val
+		default:
+			return nil, f, fmt.Errorf("unknown flag %q", a)
+		}
+	}
+	return pos, f, nil
+}
+
 func cmdWait(args []string) error {
-	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	until := fs.String("until", "settled", "settled | idle | dialog")
-	timeout := fs.Int("timeout", 300, "seconds to wait")
-	name := fs.String("name", "pi", "instance name")
-	if err := fs.Parse(args); err != nil {
+	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, nil)
+	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	resp, err := daemon.Call(stateDir(), *name, daemon.Request{
-		Cmd: "wait", Until: *until, TimeoutMS: *timeout * 1000,
-	}, time.Duration(*timeout+30)*time.Second)
+	if len(pos) > 0 {
+		return fail(exitUsage, "usage: pi-sup wait [--until settled|idle|dialog] [--timeout SECONDS]")
+	}
+	timeout, err := f.num("timeout", 300)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
+		Cmd: "wait", Until: f.str("until", "settled"), TimeoutMS: timeout * 1000,
+	}, time.Duration(timeout+30)*time.Second)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
 	}
 	if !resp.OK {
-		return fail(exitNothing, "%s", resp.Error)
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
 	return printJSON(resp.Data)
 }
 
 func cmdPrompt(args []string) error {
-	fs := flag.NewFlagSet("prompt", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	behavior := fs.String("behavior", "", "steer | followUp (required while pi is running)")
-	name := fs.String("name", "pi", "instance name")
-	if err := fs.Parse(args); err != nil {
+	pos, f, err := parseArgs(args, []string{"behavior", "name"}, nil)
+	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	rest := fs.Args()
-	if len(rest) == 0 {
-		// Allow `prompt -- <message>` and messages with leading dashes.
-		return fail(exitUsage, "usage: pi-sup prompt <message>")
+	if len(pos) == 0 {
+		return fail(exitUsage, "usage: pi-sup prompt <message> [--behavior steer|followUp]")
 	}
-	msg := rest[0]
-	resp, err := daemon.Call(stateDir(), *name, daemon.Request{
-		Cmd: "prompt", Message: msg, Behavior: *behavior,
+	if len(pos) > 1 {
+		return fail(exitUsage, "prompt takes one message; quote it: pi-sup prompt \"the whole message\"")
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
+		Cmd: "prompt", Message: pos[0], Behavior: f.str("behavior", ""),
 	}, 90*time.Second)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
@@ -349,39 +450,59 @@ func cmdPrompt(args []string) error {
 }
 
 func cmdSteer(args []string) error {
-	fs := flag.NewFlagSet("steer", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	name := fs.String("name", "pi", "instance name")
-	if err := fs.Parse(args); err != nil {
+	pos, f, err := parseArgs(args, []string{"name"}, nil)
+	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	rest := fs.Args()
-	if len(rest) == 0 {
+	if len(pos) == 0 {
 		return fail(exitUsage, "usage: pi-sup steer <message>")
 	}
-	resp, err := daemon.Call(stateDir(), *name, daemon.Request{Cmd: "steer", Message: rest[0]}, 60*time.Second)
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "steer", Message: pos[0]}, 60*time.Second)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
 	}
 	if !resp.OK {
-		return fail(exitNothing, "%s", resp.Error)
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
 	return printJSON(resp.Data)
 }
 
 func cmdAnswer(args []string) error {
-	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	name := fs.String("name", "pi", "instance name")
-	if err := fs.Parse(args); err != nil {
+	pos, f, err := parseArgs(args, []string{"name", "value"}, []string{"cancel"})
+	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	rest := fs.Args()
-	if len(rest) < 2 {
-		return fail(exitUsage, "usage: pi-sup answer <dialog-id> <choice>")
+	if len(pos) == 0 {
+		return fail(exitUsage, "usage: pi-sup answer <dialog-id> [choice] [--value TEXT] [--cancel]")
 	}
-	id, choice := rest[0], rest[1]
-	resp, err := daemon.Call(stateDir(), *name, daemon.Request{Cmd: "answer", ID: id, Choice: choice}, 60*time.Second)
+	choice := ""
+	if len(pos) > 1 {
+		choice = pos[1]
+	}
+	if choice == "" && !f.flag("cancel") && f.str("value", "") == "" {
+		return fail(exitUsage, "answer needs a choice, --value TEXT, or --cancel")
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
+		Cmd: "answer", ID: pos[0], Choice: choice, Value: f.str("value", ""), Cancel: f.flag("cancel"),
+	}, 60*time.Second)
+	if err != nil {
+		return fail(exitNoDaemon, "%v", err)
+	}
+	if !resp.OK {
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
+	}
+	return printJSON(resp.Data)
+}
+
+func cmdLast(args []string) error {
+	pos, f, err := parseArgs(args, []string{"name"}, nil)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	if len(pos) > 0 {
+		return fail(exitUsage, "usage: pi-sup last")
+	}
+	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{Cmd: "last"}, 15*time.Second)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)
 	}

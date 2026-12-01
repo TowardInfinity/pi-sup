@@ -69,8 +69,19 @@ func main() {
 			if ch != nil {
 				ch <- val
 			}
+		case "delay":
+			// a reply that arrives after the caller has given up
+			ms, _ := r["ms"].(float64)
+			go func(id string, ms float64) {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+				send(rec{"id": id, "type": "response", "command": "delay", "success": true, "data": rec{}})
+			}(id, ms)
 		case "prompt", "steer":
 			msg, _ := r["message"].(string)
+			if strings.HasPrefix(msg, "exit:") {
+				// die without ever answering the prompt
+				os.Exit(3)
+			}
 			send(rec{"id": id, "type": "response", "command": typ, "success": true,
 				"data": rec{"disposition": "started"}})
 			go handle(msg, send, replies, &repliesMu)
@@ -84,6 +95,21 @@ func main() {
 }
 
 func handle(msg string, send func(rec), replies map[string]chan string, mu *sync.Mutex) {
+	// Failure modes the rpc tests drive.
+	switch {
+	case strings.HasPrefix(msg, "garbage:"):
+		fmt.Println("this is not json")
+		fmt.Println("{also not json")
+	case strings.HasPrefix(msg, "oversized:"):
+		fmt.Println(strings.Repeat("x", 200000))
+	case strings.HasPrefix(msg, "final:"):
+		// answer, then exit immediately: the client must still see the last records
+		defer os.Exit(0)
+		send(rec{"type": "agent_settled"})
+		fmt.Fprintln(os.Stdout, `{"type":"note","value":"the last record"}`)
+		return
+	}
+
 	send(rec{"type": "agent_start"})
 
 	slow := strings.HasPrefix(msg, "slow:")

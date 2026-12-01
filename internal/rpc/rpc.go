@@ -1,8 +1,13 @@
 // Package rpc is a small client for pi's RPC mode: strict JSONL on the child's stdin and
 // stdout, one JSON object per record, LF terminated.
 //
-// It deliberately does not use bufio.Scanner: a record can be a whole message with a large
-// tool result in it, and the default scanner token limit would truncate or fail on it.
+// Two details matter more than they look:
+//
+//   - The pipes are created by hand rather than with cmd.StdoutPipe, because os/exec closes its
+//     own pipes when the process exits and the last records — the final reply,
+//     agent_settled, the crash on stderr — can go with them.
+//   - Records are read with a byte reader, not bufio.Scanner: one record can be a whole message,
+//     and the scanner's token limit would truncate it.
 package rpc
 
 import (
@@ -12,11 +17,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// maxRecord bounds one protocol line. pi's records are well under this; anything larger is a
+// broken stream, and decoding it into a generic map costs memory for nothing.
+const maxRecord = 32 << 20 // 32 MiB
 
 // Record is one protocol record. The plan is to log and forward records wholesale rather
 // than model every event type pi can emit, so unknown fields survive.
@@ -61,11 +71,20 @@ func (r Record) Strs(key string) []string {
 	return out
 }
 
+// Options configure one pi process.
+type Options struct {
+	Bin  string
+	Args []string
+	Dir  string // working directory for pi
+}
+
 // Client runs one pi process in RPC mode.
 type Client struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stderr io.ReadCloser
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+
+	outR, outW *os.File
+	errR, errW *os.File
 
 	writeMu sync.Mutex
 	seq     atomic.Int64
@@ -76,50 +95,80 @@ type Client struct {
 	doneOnce sync.Once
 	errMu    sync.Mutex
 	waitErr  error
+	dropped  atomic.Int64
 }
 
-// Start launches bin in RPC mode with args appended and starts reading records.
-// onRecord is called from the reader goroutine for every record; it must not block,
-// because a stalled reader stalls pi's stdout (pi honours backpressure).
-func Start(ctx context.Context, bin string, args []string, onRecord func(Record)) (*Client, error) {
-	cmd := exec.Command(bin, append([]string{"--mode", "rpc"}, args...)...)
+// New prepares the process and its pipes without starting anything. Start does that: the split
+// lets the owner publish the client before the reader goroutine can call back into it.
+func New(opts Options) (*Client, error) {
+	if opts.Bin == "" {
+		opts.Bin = "pi"
+	}
+	cmd := exec.Command(opts.Bin, append([]string{"--mode", "rpc"}, opts.Args...)...)
+	cmd.Dir = opts.Dir
+	cmd.SysProcAttr = procAttr()
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	errR, errW, err := os.Pipe()
 	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", bin, err)
-	}
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 
-	c := &Client{
+	return &Client{
 		cmd:     cmd,
 		stdin:   stdin,
-		stderr:  stderr,
+		outR:    outR,
+		outW:    outW,
+		errR:    errR,
+		errW:    errW,
 		pending: make(map[string]chan Record),
 		done:    make(chan struct{}),
-	}
+	}, nil
+}
 
-	go c.read(stdout, onRecord)
+// Start launches pi and begins reading records. onRecord runs on the reader goroutine for every
+// record and must not block: a stalled reader stalls pi's stdout.
+func (c *Client) Start(onRecord func(Record)) error {
+	if err := c.cmd.Start(); err != nil {
+		c.closePipes()
+		return fmt.Errorf("start %s: %w", c.cmd.Path, err)
+	}
+	// The child owns the write ends now; drop the parent's copies or the reader never sees EOF.
+	_ = c.outW.Close()
+	_ = c.errW.Close()
+
+	go c.read(c.outR, onRecord)
 	go func() {
-		err := cmd.Wait()
+		err := c.cmd.Wait()
 		c.errMu.Lock()
 		c.waitErr = err
 		c.errMu.Unlock()
 		c.doneOnce.Do(func() { close(c.done) })
 	}()
-	return c, nil
+	return nil
+}
+
+func (c *Client) closePipes() {
+	for _, f := range []*os.File{c.outR, c.errR, c.outW, c.errW} {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 }
 
 // Stderr is the child's stderr; diagnostics go there, never to stdout.
-func (c *Client) Stderr() io.Reader { return c.stderr }
+func (c *Client) Stderr() io.Reader { return c.errR }
 
 // PID is the child's process id.
 func (c *Client) PID() int {
@@ -131,6 +180,9 @@ func (c *Client) PID() int {
 
 // Done is closed when the child exits.
 func (c *Client) Done() <-chan struct{} { return c.done }
+
+// Dropped counts protocol lines that were not valid JSON or were too large.
+func (c *Client) Dropped() int64 { return c.dropped.Load() }
 
 // Err reports why the child exited, if it has.
 func (c *Client) Err() error {
@@ -151,13 +203,19 @@ func (c *Client) read(r io.Reader, onRecord func(Record)) {
 	}()
 
 	br := bufio.NewReaderSize(r, 1<<16)
+	oversized := false
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			line = trimLF(line)
-			if len(line) > 0 {
+		line, err := br.ReadSlice('\n')
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if full {
+			oversized = true
+			c.dropped.Add(1)
+		}
+		if len(line) > 0 && !oversized {
+			b := trimLF(line)
+			if len(b) > 0 && len(b) <= maxRecord {
 				var rec Record
-				if json.Unmarshal(line, &rec) == nil {
+				if json.Unmarshal(b, &rec) == nil {
 					if id := rec.Str("id"); id != "" && rec.Str("type") == "response" {
 						c.pendMu.Lock()
 						if ch, ok := c.pending[id]; ok {
@@ -170,11 +228,16 @@ func (c *Client) read(r io.Reader, onRecord func(Record)) {
 					if onRecord != nil {
 						onRecord(rec)
 					}
+				} else {
+					c.dropped.Add(1)
 				}
 			}
 		}
-		if err != nil {
+		if err != nil && !full {
 			return
+		}
+		if !full {
+			oversized = false
 		}
 	}
 }
@@ -186,13 +249,17 @@ func trimLF(b []byte) []byte {
 	return b
 }
 
-// Write sends one record with no id and waits for nothing (extension_ui_response,
-// and any command whose response nobody correlates with).
+// Write sends one record with no id and waits for nothing (extension_ui_response, and any
+// command whose response nobody correlates with).
 func (c *Client) Write(rec Record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
+	return c.writeLine(b)
+}
+
+func (c *Client) writeLine(b []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if _, err := c.stdin.Write(append(b, '\n')); err != nil {
@@ -204,8 +271,12 @@ func (c *Client) Write(rec Record) error {
 // Call sends a command, adds an id, and waits for the matching response.
 func (c *Client) Call(ctx context.Context, rec Record, timeout time.Duration) (Record, error) {
 	id := fmt.Sprintf("req-%d", c.seq.Add(1))
-	rec["id"] = id
-	b, err := json.Marshal(rec)
+	payload := make(Record, len(rec)+1)
+	for k, v := range rec {
+		payload[k] = v
+	}
+	payload["id"] = id
+	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -215,12 +286,9 @@ func (c *Client) Call(ctx context.Context, rec Record, timeout time.Duration) (R
 	c.pending[id] = ch
 	c.pendMu.Unlock()
 
-	c.writeMu.Lock()
-	_, err = c.stdin.Write(append(b, '\n'))
-	c.writeMu.Unlock()
-	if err != nil {
+	if err := c.writeLine(b); err != nil {
 		c.forget(id)
-		return nil, fmt.Errorf("write to pi: %w", err)
+		return nil, err
 	}
 
 	timer := time.NewTimer(timeout)
@@ -244,8 +312,6 @@ func (c *Client) Call(ctx context.Context, rec Record, timeout time.Duration) (R
 	case <-ctx.Done():
 		c.forget(id)
 		return nil, ctx.Err()
-	case <-c.done:
-		return nil, errors.New("pi exited before answering")
 	}
 }
 
@@ -255,16 +321,15 @@ func (c *Client) forget(id string) {
 	c.pendMu.Unlock()
 }
 
-// Close shuts pi down the orderly way: close stdin, then give it time, then kill.
+// Close shuts pi down the orderly way: close stdin, then give it time, then kill the whole
+// process tree (a wrapper like pi.cmd can otherwise leave node and its shells running).
 func (c *Client) Close(grace time.Duration) error {
 	_ = c.stdin.Close()
 	select {
 	case <-c.done:
 		return nil
 	case <-time.After(grace):
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
-		}
+		killTree(c.cmd)
 		<-c.done
 		return fmt.Errorf("pi did not exit within %s; killed", grace)
 	}

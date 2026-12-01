@@ -25,6 +25,10 @@ arch:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BIN)-windows-amd64.exe $(PKG)
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BIN)-darwin-arm64 $(PKG)
 
+# -race needs cgo; the shipped binaries are still CGO_ENABLED=0.
+race:
+	CGO_ENABLED=1 go test -race -count=1 ./...
+
 ci: fmt vet test build arch
 
 vuln:
@@ -54,4 +58,4 @@ release:
 	cd $(DIST) && sha256sum $(BIN)-* > SHA256SUMS
 	@ls -l $(DIST)
 
-.PHONY: build test vet fmt fix arch ci vuln install smoke release
+.PHONY: build test vet fmt fix arch ci race vuln install smoke release

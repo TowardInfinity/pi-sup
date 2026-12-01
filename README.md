@@ -7,15 +7,18 @@ keystrokes, and no "Enter means allow".
 pi-sup start   --dir ~/code/app [--idle-min 5] -- --no-session
 pi-sup status
 pi-sup dialogs
-pi-sup answer  <dialog-id> once|session|deny|stop
-pi-sup prompt  "read docs/ROADMAP.md and do task 3" --behavior followUp
-pi-sup wait    --until settled --timeout 300
+pi-sup answer  <dialog-id> once|session|deny|stop|#INDEX|"exact option"
+pi-sup answer  <dialog-id> --value "some text"     # input / editor dialogs
+pi-sup answer  <dialog-id> --cancel                # dismiss anything, always allowed
+pi-sup prompt  --behavior followUp "read docs/ROADMAP.md and do task 3"
+pi-sup wait    --until settled --timeout 300        # ends on a dialog too
 pi-sup log     -n 20
+pi-sup last                                        # the whole final reply
 pi-sup stop
 ```
 
-Every command prints JSON. Exit codes: `0` ok, `1` usage, `2` refused/nothing to do, `3` no
-daemon, `4` refused by policy.
+Flags may appear before or after the message. Every command prints JSON. Exit codes: `0` ok, `1`
+usage, `2` refused/nothing to do, `3` no daemon, `4` refused by policy, `5` pi died mid-request.
 
 ## Why RPC instead of tmux
 
@@ -56,6 +59,10 @@ out, identical on Linux, macOS and Windows, and it costs one process plus two pi
     `reg … HKLM`, `netsh advfirewall`, `schtasks /create`, `vssadmin`, `new-localuser`,
     writes into `C:\Windows`). Matched case-insensitively against both the newline-flattened and
     newline-stripped dialog text, so a wrapped command still matches.
+  - **Deny by default.** When a dialog matches the denylist — or carries no readable text at all —
+    only deny-shaped answers (or `--cancel`) are accepted; there is no wording of an allow that
+    gets through. Earlier this checked "does the chosen option contain the word allow", which an
+    option worded "Yes" or "Run" would have defeated.
   - The **agent's judgment**, which the denylist does not replace. A denylisted dialog is
     auto-denied without asking (`--no-auto-deny` turns that off), and `answer … once|session` also
     refuses if the dialog matches, so a rushed supervisor cannot wave one through.
@@ -94,10 +101,35 @@ Requires Go 1.27+ and pi on `PATH` (override with `--bin` or `PI_SUP_BIN`). The 
 
 Environment: `PI_SUP_STATE` (state dir), `PI_SUP_BIN` (pi binary).
 
+## Review and fixes (v0.1.1)
+
+v0.1.0 was reviewed against the whole tree. It found one blocker and a list of majors; v0.1.1
+fixes them (the review itself is not part of this repo).
+
+| Finding | Fix |
+|---|---|
+| **Blocker:** the denylist only applied when the chosen option contained "allow", so "Yes"/"Run" skipped it | deny-by-default `buildAnswer`; only deny-shaped answers or `--cancel` on a denylisted or unreadable dialog |
+| A dialog with no text could be allowed | unreadable dialog is never an allow |
+| `once` could resolve to "Allow for session" | longest-phrase match, ambiguity is an error |
+| `stop` closed "done" before pi was down; SIGTERM was swallowed | `Stop` closes the port, then pi, then done; signals call `Stop` |
+| os/exec's pipes can drop pi's last records | pipes created with `os.Pipe`, read to EOF |
+| `wait --until settled` blocked through a permission dialog | a dialog ends a settled wait |
+| `wait` right after `prompt` could see idle | `runPending` until `agent_settled`; retries are not idle |
+| dialogs never expired; the map grew | expire on settle; prune finished dialogs |
+| two answers to one dialog could both reach pi | atomic `answering` claim, rollback on write failure |
+| control port open to floods before the token check | 10 s request deadline, 1 MiB limit, 64 connections, constant-time token |
+| 0755 dirs / 0644 logs / predictable temp file | 0700, 0600, `os.CreateTemp` |
+| flags after a positional were dropped | flags parsed anywhere; unknown flags are errors |
+| text/editor dialogs unanswerable | `--value TEXT`, `--cancel`, `--value` refused on denylisted dialogs |
+| `log` truncated the reply to 160 chars | `pi-sup last` returns the whole final message |
+| Windows: visible console for pi, `Kill` left children | `HideWindow|CREATE_NO_WINDOW`, `taskkill /T`; Unix kills the process group |
+| `serve --dir` was ignored | `cmd.Dir` set |
+| no race run | `make race` (`-race`, CGO_ENABLED=1) — clean |
+
 ## Verification status
 
 - `make ci` green: gofmt, vet, unit tests, native build, and cross-builds for linux/arm64,
-  windows/amd64, darwin/arm64.
+  windows/amd64, darwin/arm64. `make race` (`-race`) is clean.
 - `internal/daemon` end-to-end tests drive a **fake pi** (a real subprocess speaking the RPC
   protocol) through the whole supervisor surface: prompt → dialog → answer → settled, the
   denylist auto-deny, a refused allow of a denylisted command, unknown dialog ids, the

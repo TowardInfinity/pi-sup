@@ -68,7 +68,26 @@ func summarize(rec rpc.Record) rpc.Record {
 	case "session_error", "error":
 		out["error"] = preview(firstNonEmpty(rec.Str("message"), rec.Str("error")), 300)
 	}
+	// full_text is for `last`, not for readers of `log`: bounded, and only on the final message.
+	if typ == "message_end" {
+		if t, ok := keepFull(rec); ok {
+			out["full_text"] = t
+		}
+	}
 	return out
+}
+
+// keepFull returns the assistant reply body for storage.
+func keepFull(rec rpc.Record) (string, bool) {
+	msg := rec.Obj("message")
+	if msg == nil || msg.Str("role") != "assistant" {
+		return "", false
+	}
+	full := textOf(msg)
+	if len(full) == 0 || len(full) > 64<<10 {
+		return "", false
+	}
+	return full, true
 }
 
 func textOf(msg rpc.Record) string {
@@ -92,10 +111,11 @@ func textOf(msg rpc.Record) string {
 
 func preview(s string, n int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(r[:n]) + "…"
 }
 
 func firstNonEmpty(vals ...string) string {

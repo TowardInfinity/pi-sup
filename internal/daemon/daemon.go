@@ -9,6 +9,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -60,6 +61,8 @@ type Status struct {
 	Model         string    `json:"model,omitempty"`
 	SessionID     string    `json:"session_id,omitempty"`
 	Ready         bool      `json:"ready"`
+	RunPending    bool      `json:"run_pending"`
+	TimedOut      bool      `json:"timed_out,omitempty"`
 	Streaming     bool      `json:"streaming"`
 	Queued        int       `json:"queued"`
 	LastEvent     string    `json:"last_event,omitempty"`
@@ -91,6 +94,9 @@ type Daemon struct {
 	dialogs  map[string]*Dialog
 	answered int
 	ready    bool
+	// runPending is true from an accepted prompt until agent_settled: pi's "started" reply
+	// arrives before agent_start, so without it a wait right after prompt would see idle.
+	runPending bool
 
 	waiters map[chan struct{}]struct{}
 
@@ -100,6 +106,7 @@ type Daemon struct {
 	logPath   string
 	done      chan struct{}
 	stopOnce  sync.Once
+	doneOnce  sync.Once
 	err       error
 }
 
@@ -144,15 +151,22 @@ func StatePath(dir, name string) string { return filepath.Join(dir, name+".state
 
 // Start launches pi and the control listener.
 func (d *Daemon) Start(ctx context.Context) error {
-	if err := os.MkdirAll(d.cfg.StateDir, 0o755); err != nil {
+	// 0700: the state file holds the control token and the logs hold commands.
+	if err := os.MkdirAll(d.cfg.StateDir, 0o700); err != nil {
 		return err
 	}
 
-	client, err := rpc.Start(ctx, d.cfg.Bin, d.cfg.Args, d.handle)
+	client, err := rpc.New(rpc.Options{Bin: d.cfg.Bin, Args: d.cfg.Args, Dir: d.cfg.Dir})
 	if err != nil {
 		return err
 	}
+	// Publish the client before the reader goroutine can call back into us.
+	d.mu.Lock()
 	d.client = client
+	d.mu.Unlock()
+	if err := client.Start(d.handle); err != nil {
+		return err
+	}
 
 	go d.drainStderr()
 
@@ -170,22 +184,41 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Ask who we are talking to; failure here is not fatal, the daemon still works.
+	// Ask who we are talking to. A big extension set can take a long time to load, so retry with
+	// backoff instead of giving up and leaving ready=false forever even though pi is fine.
 	go func() {
-		resp, err := client.Call(ctx, rpc.Record{"type": "get_state"}, 20*time.Second)
-		if err != nil {
-			d.logf("get_state failed: %v", err)
-			return
-		}
-		if data := resp.Obj("data"); data != nil {
-			d.mu.Lock()
-			if m := data.Obj("model"); m != nil {
-				d.model = m.Str("id")
+		backoff := time.Second
+		for {
+			select {
+			case <-d.done:
+				return
+			case <-client.Done():
+				return
+			default:
 			}
-			d.session = data.Str("sessionId")
-			d.ready = true
-			d.mu.Unlock()
-			d.broadcast()
+			resp, err := client.Call(ctx, rpc.Record{"type": "get_state"}, 15*time.Second)
+			if err == nil {
+				if data := resp.Obj("data"); data != nil {
+					d.mu.Lock()
+					if m := data.Obj("model"); m != nil {
+						d.model = m.Str("id")
+					}
+					d.session = data.Str("sessionId")
+					d.ready = true
+					d.mu.Unlock()
+					d.broadcast()
+					return
+				}
+			}
+			d.logf("get_state retry in %s: %v", backoff, err)
+			select {
+			case <-d.done:
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
 		}
 	}()
 
@@ -203,36 +236,48 @@ func (d *Daemon) Start(ctx context.Context) error {
 // Done is closed when the daemon has stopped.
 func (d *Daemon) Done() <-chan struct{} { return d.done }
 
-// Shutdown stops the child and the listener.
-func (d *Daemon) Shutdown() {
-	if d.client != nil {
-		_ = d.client.Close(15 * time.Second)
-	}
-	d.shutdown("stopped")
-}
+// Shutdown stops pi, then the daemon.
+func (d *Daemon) Shutdown() { d.Stop("stopped") }
 
-// Stop closes the control port first, so a caller that asks for a shutdown never sees a
-// half-dead daemon still answering, then winds pi down.
+// Stop closes the control port first (so no new caller sees a half-dead daemon), then winds pi
+// down, and only then signals done — the process must not exit while pi is still alive, or pi
+// is left running with nothing supervising it.
 func (d *Daemon) Stop(reason string) {
-	d.shutdown(reason)
-	if d.client != nil {
-		_ = d.client.Close(15 * time.Second)
+	d.closePort(reason)
+	if c := d.rpcClient(); c != nil {
+		_ = c.Close(15 * time.Second)
 	}
+	d.finish()
 }
 
-func (d *Daemon) shutdown(reason string) {
+// closePort stops accepting connections and removes the state file; idempotent.
+func (d *Daemon) closePort(reason string) {
 	d.stopOnce.Do(func() {
 		d.logf("shutdown: %s", reason)
 		if d.ln != nil {
 			_ = d.ln.Close()
 		}
 		_ = os.Remove(d.statePath)
-		close(d.done)
 	})
 }
 
+// finish signals completion; separate from closePort so the exit happens after pi is gone.
+func (d *Daemon) finish() { d.doneOnce.Do(func() { close(d.done) }) }
+
+// shutdown is the path taken when pi dies on its own: nothing left to close.
+func (d *Daemon) shutdown(reason string) {
+	d.closePort(reason)
+	d.finish()
+}
+
+func (d *Daemon) rpcClient() *rpc.Client {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.client
+}
+
 func (d *Daemon) logf(format string, args ...any) {
-	f, err := os.OpenFile(d.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(d.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
@@ -241,12 +286,13 @@ func (d *Daemon) logf(format string, args ...any) {
 }
 
 func (d *Daemon) drainStderr() {
-	if d.client == nil {
+	c := d.rpcClient()
+	if c == nil {
 		return
 	}
 	buf := make([]byte, 4096)
 	for {
-		n, err := d.client.Stderr().Read(buf)
+		n, err := c.Stderr().Read(buf)
 		if n > 0 {
 			line := strings.TrimSpace(string(buf[:n]))
 			if line != "" {
@@ -276,11 +322,18 @@ func (d *Daemon) handle(rec rpc.Record) {
 	switch typ {
 	case "agent_start", "turn_start":
 		d.stream = true
+		d.runPending = true
 	case "agent_end":
 		d.stream = false
+		// A retrying run is not idle yet: only agent_settled ends supervision of the run.
+		if !rec.Bool("willRetry") {
+			d.runPending = false
+		}
 	case "agent_settled":
 		d.stream = false
 		d.queued = 0
+		d.runPending = false
+		d.expireDialogsLocked("expired: agent settled")
 	case "queue_update", "queue":
 		d.queued = len(rec.Strs("queue"))
 	}
@@ -301,8 +354,17 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 	default:
 		return // notify / setStatus / setWidget … are fire-and-forget
 	}
+	id := rec.Str("id")
+	if id == "" {
+		d.logf("dropping a %s dialog with no id", method)
+		return
+	}
+	if _, dup := d.dialogs[id]; dup {
+		d.logf("dropping a duplicate dialog id %s", id)
+		return
+	}
 	dg := &Dialog{
-		ID:       rec.Str("id"),
+		ID:       id,
 		Method:   method,
 		Title:    rec.Str("title"),
 		Message:  rec.Str("message"),
@@ -311,6 +373,7 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 		Status:   "pending",
 	}
 	d.dialogs[dg.ID] = dg
+	d.pruneDialogsLocked()
 
 	if d.cfg.NoAutoDeny {
 		return
@@ -319,7 +382,8 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 		dg.Denied = m
 		dg.Status = "auto-denied"
 		dg.Answer = "denied"
-		go d.respond(dg.ID, denyValue(dg))
+		payload := denyValue(dg)
+		go d.respond(dg.ID, payload)
 		d.logf("auto-denied dialog %s (denylist): %s", dg.ID, oneLine(dg.Title))
 	}
 }
@@ -339,10 +403,51 @@ func denyValue(dg *Dialog) map[string]any {
 }
 
 func (d *Daemon) respond(id string, payload map[string]any) {
-	if err := d.client.Write(rpc.Record(payload)); err != nil {
+	c := d.rpcClient()
+	if c == nil {
+		return
+	}
+	if err := c.Write(rpc.Record(payload)); err != nil {
 		d.logf("answer %s failed: %v", id, err)
 	}
 	d.broadcast()
+}
+
+// expireDialogsLocked marks every open dialog expired: pi settled, aborted, or restarted, so
+// nothing will ever answer them and leaving them pending would wedge status and the nudger.
+func (d *Daemon) expireDialogsLocked(reason string) {
+	for _, dg := range d.dialogs {
+		if dg.Status == "pending" {
+			dg.Status = "expired"
+			dg.Answer = reason
+			d.logf("dialog %s expired: %s", dg.ID, reason)
+		}
+	}
+}
+
+// pruneDialogsLocked keeps the dialog map bounded, dropping the oldest finished ones first.
+func (d *Daemon) pruneDialogsLocked() {
+	const keep = 200
+	if len(d.dialogs) <= keep {
+		return
+	}
+	finished := make([]*Dialog, 0, len(d.dialogs))
+	for _, dg := range d.dialogs {
+		if dg.Status != "pending" {
+			finished = append(finished, dg)
+		}
+	}
+	sortDialogsByAge(finished)
+	for _, dg := range finished {
+		if len(d.dialogs) <= keep {
+			return
+		}
+		delete(d.dialogs, dg.ID)
+	}
+}
+
+func sortDialogsByAge(list []*Dialog) {
+	sort.Slice(list, func(i, j int) bool { return list[i].OpenedAt.Before(list[j].OpenedAt) })
 }
 
 func (d *Daemon) broadcast() {
@@ -379,10 +484,11 @@ func (d *Daemon) statusLocked() Status {
 		Prompts:       d.prompts,
 		Nudges:        d.nudges,
 		Ready:         d.ready,
+		RunPending:    d.runPending,
 		AnsweredCount: d.answered,
 	}
-	if d.client != nil {
-		st.PID = d.client.PID()
+	if c := d.client; c != nil {
+		st.PID = c.PID()
 	}
 	if !d.lastAct.IsZero() {
 		st.IdleSeconds = time.Since(d.lastAct).Seconds()
@@ -394,7 +500,7 @@ func (d *Daemon) statusLocked() Status {
 		switch {
 		case len(d.pendingLocked()) > 0:
 			st.State = "waiting-on-dialog"
-		case d.stream:
+		case d.stream || d.runPending:
 			st.State = "working"
 		default:
 			st.State = "idle"
@@ -433,6 +539,11 @@ func (d *Daemon) Prompt(ctx context.Context, message, behavior string) (rpc.Reco
 	streaming := d.stream
 	d.mu.Unlock()
 
+	c := d.rpcClient()
+	if c == nil {
+		return nil, errors.New("pi is not running")
+	}
+
 	cmd := rpc.Record{"type": "prompt", "message": message}
 	if streaming {
 		if behavior == "" {
@@ -440,13 +551,14 @@ func (d *Daemon) Prompt(ctx context.Context, message, behavior string) (rpc.Reco
 		}
 		cmd["streamingBehavior"] = behavior
 	}
-	resp, err := d.client.Call(ctx, cmd, 60*time.Second)
+	resp, err := c.Call(ctx, cmd, 60*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	d.mu.Lock()
 	d.prompts++
 	d.lastAct = time.Now()
+	d.runPending = true
 	d.mu.Unlock()
 	d.broadcast()
 	return resp, nil
@@ -454,7 +566,11 @@ func (d *Daemon) Prompt(ctx context.Context, message, behavior string) (rpc.Reco
 
 // Steer queues a steering message during a run.
 func (d *Daemon) Steer(ctx context.Context, message string) (rpc.Record, error) {
-	resp, err := d.client.Call(ctx, rpc.Record{"type": "steer", "message": message}, 30*time.Second)
+	c := d.rpcClient()
+	if c == nil {
+		return nil, errors.New("pi is not running")
+	}
+	resp, err := c.Call(ctx, rpc.Record{"type": "steer", "message": message}, 30*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -466,73 +582,165 @@ func (d *Daemon) Steer(ctx context.Context, message string) (rpc.Record, error) 
 
 // Abort cancels the current run.
 func (d *Daemon) Abort(ctx context.Context) (rpc.Record, error) {
-	return d.client.Call(ctx, rpc.Record{"type": "abort"}, 30*time.Second)
+	c := d.rpcClient()
+	if c == nil {
+		return nil, errors.New("pi is not running")
+	}
+	return c.Call(ctx, rpc.Record{"type": "abort"}, 30*time.Second)
 }
 
 // ErrNoDialog and ErrPolicy are the refusals the CLI maps to exit codes.
 var (
 	ErrNoDialog = fmt.Errorf("no such dialog pending")
 	ErrPolicy   = fmt.Errorf("refused by policy")
+	ErrUsage    = fmt.Errorf("bad answer")
 )
 
-// Answer answers one dialog. choice is an option index, an exact option, or an alias
-// (once, session, allow, deny, stop, yes, no).
+// AnswerOpts is one answer to one dialog.
+type AnswerOpts struct {
+	Choice string // index, exact option, or alias (once, session, allow, deny, stop, yes, no)
+	Value  string // for input/editor dialogs
+	Cancel bool   // dismiss the dialog: always allowed, always safe
+}
+
+// Answer answers one dialog with a choice.
 func (d *Daemon) Answer(id, choice string) (Dialog, error) {
+	return d.AnswerWith(id, AnswerOpts{Choice: choice})
+}
+
+// AnswerWith answers one dialog.
+//
+// The safety rule is deny-by-default: when the dialog matches the denylist, or carries no text at
+// all, the only answers accepted are deny-shaped ones (or a cancel). Checking "does the chosen
+// option contain the word allow" was the wrong way round — an option worded "Yes", "Run" or
+// "Approve" would have slipped through.
+//
+// The claim is atomic: the dialog is marked "answering" under the same lock that finds it
+// pending, so two concurrent answers cannot both reach pi, and a failed write puts it back.
+func (d *Daemon) AnswerWith(id string, opts AnswerOpts) (Dialog, error) {
 	d.mu.Lock()
 	dg, ok := d.dialogs[id]
 	if !ok || dg.Status != "pending" {
 		d.mu.Unlock()
 		return Dialog{}, ErrNoDialog
 	}
+	dg.Status = "answering" // claim it before unlocking
 	snapshot := *dg
 	d.mu.Unlock()
 
-	var payload map[string]any
-	switch snapshot.Method {
-	case "confirm":
-		v, err := resolveYesNo(choice)
-		if err != nil {
-			return snapshot, err
+	release := func(err error) (Dialog, error) {
+		d.mu.Lock()
+		if cur, ok := d.dialogs[id]; ok && cur.Status == "answering" {
+			cur.Status = "pending"
 		}
-		payload = map[string]any{"type": "extension_ui_response", "id": id, "confirmed": v}
-		if v && policy.Dangerous(snapshot.Title+"\n"+snapshot.Message) {
-			return snapshot, fmt.Errorf("%w: the dialog matches the denylist (%s)", ErrPolicy, policy.Match(snapshot.Title+"\n"+snapshot.Message))
-		}
-	default:
-		opt, err := resolveOption(snapshot.Options, choice)
-		if err != nil {
-			return snapshot, err
-		}
-		low := strings.ToLower(opt)
-		allowing := strings.Contains(low, "allow")
-		if allowing {
-			if m := policy.Match(snapshot.Title + "\n" + snapshot.Message); m != "" {
-				return snapshot, fmt.Errorf("%w: the dialog matches the denylist (%s); answer with deny, or leave it for the owner", ErrPolicy, m)
-			}
-		}
-		payload = map[string]any{"type": "extension_ui_response", "id": id, "value": opt}
+		d.mu.Unlock()
+		return snapshot, err
 	}
 
-	answered := ""
-	if v, ok := payload["value"].(string); ok {
-		answered = v
-	} else if v, ok := payload["confirmed"].(bool); ok {
-		answered = fmt.Sprint(v)
+	payload, answered, err := buildAnswer(snapshot, opts)
+	if err != nil {
+		return release(err)
+	}
+
+	c := d.rpcClient()
+	if c == nil {
+		return release(errors.New("pi is not running"))
+	}
+	if err := c.Write(rpc.Record(payload)); err != nil {
+		return release(err)
 	}
 
 	d.mu.Lock()
-	dg.Status = "answered"
-	dg.Answer = answered
+	if cur, ok := d.dialogs[id]; ok {
+		cur.Status = "answered"
+		cur.Answer = answered
+	}
 	d.answered++
 	d.lastAct = time.Now()
 	d.mu.Unlock()
 
-	if err := d.client.Write(rpc.Record(payload)); err != nil {
-		return snapshot, err
-	}
-	d.logf("answered %s: %s", id, dg.Answer)
+	d.logf("answered %s: %s", id, answered)
 	d.broadcast()
-	return *dg, nil
+	out := snapshot
+	out.Status = "answered"
+	out.Answer = answered
+	return out, nil
+}
+
+// dialogText is every piece of text a dialog carries, so a command cannot hide from the denylist
+// in a field the check never looked at.
+func dialogText(dg Dialog) string {
+	parts := []string{dg.Title, dg.Message}
+	parts = append(parts, dg.Options...)
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// denyShaped reports whether an option reads as a refusal. Erring toward "yes, that is a denial"
+// is the safe direction: it can only ever block an allow.
+func denyShaped(opt string) bool {
+	lo := strings.ToLower(strings.TrimSpace(opt))
+	for _, w := range []string{"deny", "decline", "reject", "refuse", "cancel", "stop", "block", "no"} {
+		if strings.Contains(lo, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildAnswer turns a dialog plus an answer into the protocol payload, enforcing the policy.
+func buildAnswer(dg Dialog, opts AnswerOpts) (map[string]any, string, error) {
+	text := dialogText(dg)
+	matched := policy.Match(text)
+	unreadable := strings.TrimSpace(dg.Title) == "" && strings.TrimSpace(dg.Message) == ""
+
+	if opts.Cancel {
+		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "cancelled": true}, "cancelled", nil
+	}
+
+	if dg.Method == "input" || dg.Method == "editor" {
+		if opts.Value == "" {
+			return nil, "", fmt.Errorf("%w: %s dialogs need --value TEXT (or --cancel)", ErrUsage, dg.Method)
+		}
+		if matched != "" || unreadable {
+			reason := "it has no readable text"
+			if matched != "" {
+				reason = "it matches the denylist"
+			}
+			return nil, "", fmt.Errorf("%w: refusing to type into a dialog because %s; use --cancel", ErrPolicy, reason)
+		}
+		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": opts.Value}, opts.Value, nil
+	}
+
+	if dg.Method == "confirm" {
+		v, err := resolveYesNo(opts.Choice)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
+		}
+		if v && (matched != "" || unreadable) {
+			reason := "the dialog has no readable text"
+			if matched != "" {
+				reason = "the dialog matches the denylist (" + matched + ")"
+			}
+			return nil, "", fmt.Errorf("%w: refusing to confirm because %s; answer no, or --cancel", ErrPolicy, reason)
+		}
+		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "confirmed": v}, fmt.Sprint(v), nil
+	}
+
+	// select
+	opt, err := resolveOption(dg.Options, opts.Choice)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
+	}
+	if matched != "" || unreadable {
+		if !denyShaped(opt) {
+			reason := "the dialog has no readable text"
+			if matched != "" {
+				reason = "the dialog matches the denylist (" + matched + ")"
+			}
+			return nil, "", fmt.Errorf("%w: only a deny answer is allowed because %s; got %q — use deny or --cancel", ErrPolicy, reason, opt)
+		}
+	}
+	return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": opt}, opt, nil
 }
 
 func resolveYesNo(choice string) (bool, error) {
@@ -545,10 +753,18 @@ func resolveYesNo(choice string) (bool, error) {
 	return false, fmt.Errorf("not a yes/no answer: %q", choice)
 }
 
+// resolveOption maps a choice onto one option.
+//
+// Order matters: exact match first, then the longest matching phrase, and a tie is an error
+// rather than a guess. Matching "once" loosely used to be able to select "Allow for session"
+// when that option came first — a larger grant than the caller asked for.
 func resolveOption(options []string, choice string) (string, error) {
 	c := strings.TrimSpace(choice)
 	if c == "" {
-		return "", fmt.Errorf("empty answer")
+		return "", errors.New("empty answer")
+	}
+	if strings.HasPrefix(c, "#") {
+		c = strings.TrimPrefix(c, "#")
 	}
 	if n, err := strconv.Atoi(c); err == nil {
 		if n < 0 || n >= len(options) {
@@ -556,39 +772,41 @@ func resolveOption(options []string, choice string) (string, error) {
 		}
 		return options[n], nil
 	}
+
 	low := strings.ToLower(c)
 	for _, o := range options {
-		if strings.ToLower(o) == low {
+		if strings.ToLower(strings.TrimSpace(o)) == low {
 			return o, nil
 		}
 	}
-	alias := func(sub ...string) (string, bool) {
-		for _, o := range options {
-			lo := strings.ToLower(o)
-			for _, s := range sub {
-				if strings.Contains(lo, s) {
-					return o, true
-				}
-			}
-		}
-		return "", false
-	}
+
+	var phrases []string
 	switch low {
 	case "once", "allow", "y", "yes":
-		if o, ok := alias("allow once", "once", "allow"); ok {
-			return o, nil
-		}
+		phrases = []string{"allow once", "once", "allow"}
 	case "session", "a":
-		if o, ok := alias("session"); ok {
-			return o, nil
-		}
+		phrases = []string{"allow for session", "for session", "session"}
 	case "deny", "n", "no":
-		if o, ok := alias("deny"); ok {
-			return o, nil
-		}
+		// any refusal-shaped option counts: options are not standardised
+		phrases = []string{"deny", "decline", "reject", "refuse", "block", "no"}
 	case "stop", "s":
-		if o, ok := alias("stop"); ok {
-			return o, nil
+		phrases = []string{"decline and stop", "stop"}
+	default:
+		phrases = []string{low}
+	}
+	for _, phrase := range phrases {
+		var hits []string
+		for _, o := range options {
+			if strings.Contains(strings.ToLower(o), phrase) {
+				hits = append(hits, o)
+			}
+		}
+		if len(hits) == 1 {
+			return hits[0], nil
+		}
+		if len(hits) > 1 {
+			return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
+				choice, strings.Join(hits, " | "))
 		}
 	}
 	return "", fmt.Errorf("no option matches %q (options: %s)", choice, strings.Join(options, " | "))
@@ -616,8 +834,8 @@ func (d *Daemon) Wait(ctx context.Context, until string, timeout time.Duration) 
 			return len(st.Pending) > 0
 		case "idle":
 			return st.State == "idle"
-		default: // settled
-			return st.State == "idle" || st.State == "exited"
+		default: // settled: a permission dialog needs the supervisor too, so it ends the wait
+			return st.State == "idle" || st.State == "waiting-on-dialog" || st.State == "exited"
 		}
 	}
 	for {
@@ -627,7 +845,9 @@ func (d *Daemon) Wait(ctx context.Context, until string, timeout time.Duration) 
 		select {
 		case <-ch:
 		case <-deadline:
-			return d.Status(), nil
+			st := d.Status()
+			st.TimedOut = true
+			return st, nil
 		case <-ctx.Done():
 			return d.Status(), ctx.Err()
 		case <-d.done:
@@ -696,10 +916,26 @@ func nudgeFromFile(dir string) string {
 
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) > 160 {
-		return s[:160] + "…"
+	r := []rune(s)
+	if len(r) > 160 {
+		return string(r[:160]) + "…"
 	}
 	return s
+}
+
+// LastAssistantText returns the most recent assistant text pi produced, untruncated.
+func (d *Daemon) LastAssistantText() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := len(d.events) - 1; i >= 0; i-- {
+		rec := d.events[i]
+		if rec.Str("role") == "assistant" {
+			if t, ok := rec["full_text"].(string); ok && t != "" {
+				return t
+			}
+		}
+	}
+	return ""
 }
 
 // MarshalStatus is the JSON the CLI prints.

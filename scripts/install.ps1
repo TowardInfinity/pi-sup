@@ -55,8 +55,10 @@ try {
     Write-Host "downloading $asset ($Version)"
     $file = Join-Path $tmp $asset
     Invoke-WebRequest -Uri "$base/$asset" -OutFile $file -UseBasicParsing
-    $sums = (Invoke-WebRequest -Uri "$base/SHA256SUMS" -UseBasicParsing).Content
-    $line = ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape($asset) } | Select-Object -First 1
+    # Download to a file: .Content comes back as byte[] on some hosts, which would split badly.
+    $sumFile = Join-Path $tmp 'SHA256SUMS'
+    Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sumFile -UseBasicParsing
+    $line = Get-Content -LiteralPath $sumFile | Where-Object { $_ -match [regex]::Escape($asset) } | Select-Object -First 1
     if (-not $line) { throw "SHA256SUMS has no entry for $asset" }
     $expected = ($line -split '\s+')[0].Trim().ToLower()
     $actual = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLower()
@@ -69,7 +71,9 @@ try {
     $dest = Join-Path $InstallDir 'pi-sup.exe'
     Move-Item -Path $file -Destination $dest -Force
     Write-Host "installed $dest"
-    & $dest version
+    # Only run the binary on its own platform (a cross-arch install for testing would otherwise fail)
+    $native = (-not (Get-Variable IsWindows -ErrorAction SilentlyContinue)) -or $IsWindows
+    if ($native) { & $dest version }
     Write-Host "pi-sup still needs pi itself: npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
 }
 finally {
