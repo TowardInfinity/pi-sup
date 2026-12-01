@@ -1,0 +1,41 @@
+// pi-sup's own permission gate, embedded in the pi-sup binary and loaded with `pi -e`.
+//
+// Every shell command pi wants to run becomes one select dialog. pi-sup answers it with the
+// supervisor's decision. The labels and the title prefix are a contract with pi-sup's Go code
+// (internal/gate/gate.go); a test there fails if they drift apart.
+
+const TITLE_PREFIX = "pi-sup gate: ";
+const ALLOW_ONCE = "Allow once";
+const ALLOW_SESSION = "Allow for session";
+const DENY = "Deny";
+const DENY_STOP = "Deny and stop";
+
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
+
+export default function piSupGate(pi: any) {
+  // Exact commands the supervisor allowed for the rest of this pi session.
+  const sessionAllowed = new Set<string>();
+
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    if (!SHELL_TOOLS.has(event.toolName)) return;
+    const command = String(event.input?.command ?? "");
+    if (sessionAllowed.has(command)) return;
+
+    const selection = await ctx.ui.select(
+      `${TITLE_PREFIX}${event.toolName}\n\n${command}`,
+      [ALLOW_ONCE, ALLOW_SESSION, DENY, DENY_STOP],
+    );
+
+    if (selection === ALLOW_ONCE) return;
+    if (selection === ALLOW_SESSION) {
+      sessionAllowed.add(command);
+      return;
+    }
+    if (selection === DENY_STOP) {
+      ctx.abort();
+      return { block: true, reason: "The supervisor denied this command and stopped the run." };
+    }
+    // Deny, a cancelled dialog, and anything unexpected all block: no answer is not an allow.
+    return { block: true, reason: "The supervisor denied this command." };
+  });
+}

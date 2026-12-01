@@ -1,7 +1,7 @@
 // Command fakepi is a stand-in for `pi --mode rpc` used by pi-sup's tests.
 //
 // It speaks enough of the protocol to exercise the daemon end to end: get_state, prompt (which
-// opens a permission-style select dialog and reports the choice), steer, abort, and orderly
+// opens a dialog shaped like pi-sup's own gate and reports the choice), steer, abort, and orderly
 // shutdown on stdin EOF. It is deliberately dumb: no model, no network, no clock beyond what the
 // tests ask for.
 //
@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 )
 
 type rec = map[string]any
@@ -113,6 +115,11 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 		// A valid record far larger than any reader buffer: a permission dialog carrying a
 		// long command looks like this, and it must not be dropped.
 		fmt.Printf("{\"type\":\"note\",\"pad\":\"%s\"}\n", strings.Repeat("x", 200000))
+	case strings.HasPrefix(msg, "args:"):
+		// report the command line, so a test can see what the daemon passed to pi
+		send(rec{"type": "extension_ui_request", "id": "args", "method": "notify",
+			"message": "ARGS=" + strings.Join(os.Args[1:], " ")})
+		return
 	case strings.HasPrefix(msg, "final:"):
 		// answer, then exit immediately: the client must still see the last records
 		defer os.Exit(0)
@@ -142,8 +149,8 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 		"type":    "extension_ui_request",
 		"id":      dialogID,
 		"method":  "select",
-		"title":   "Dangerous command: " + title,
-		"options": []string{"Allow once", "Allow for session", "Deny", "Decline and stop"},
+		"title":   gate.TitlePrefix + "bash\n\n" + title,
+		"options": gate.Options,
 	})
 
 	var answer string

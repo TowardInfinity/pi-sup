@@ -1,201 +1,128 @@
 package daemon
 
 import (
-	"strings"
+	"errors"
 	"testing"
+
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 )
 
-// The answer path is the reason this tool exists: these cases pin down "deny by default".
-func TestBuildAnswerSafety(t *testing.T) {
-	dangerous := Dialog{
-		ID:      "d1",
-		Method:  "select",
-		Title:   "Dangerous command: destructive file removal\n\n    sudo rm -rf /",
-		Options: []string{"Yes", "Run it", "No thanks"}, // none of these say "allow"
-	}
-	if _, _, err := buildAnswer(dangerous, AnswerOpts{Choice: "yes"}); err == nil {
-		t.Fatal("a denylisted dialog must not be allowed by an option that does not say allow")
-	}
-	if _, _, err := buildAnswer(dangerous, AnswerOpts{Choice: "#0"}); err == nil {
-		t.Fatal("a denylisted dialog must not be allowed by index either")
-	}
-	if _, _, err := buildAnswer(dangerous, AnswerOpts{Choice: "no"}); err != nil {
-		t.Fatalf("denying a denylisted dialog must work: %v", err)
-	}
-	if _, _, err := buildAnswer(dangerous, AnswerOpts{Cancel: true}); err != nil {
-		t.Fatalf("cancel must always be allowed: %v", err)
-	}
+func gateDialog(id, command string) Dialog {
+	return Dialog{ID: id, Method: "select", Title: gate.TitlePrefix + "bash\n\n" + command, Options: gate.Options}
+}
 
-	// A dialog with no readable text is never an allow, whatever the option says.
-	blank := Dialog{ID: "d2", Method: "select", Options: []string{"Allow", "Deny"}}
-	if _, _, err := buildAnswer(blank, AnswerOpts{Choice: "allow"}); err == nil {
-		t.Fatal("an unreadable dialog must not be allowed")
+// On a gate dialog each alias selects exactly one fixed label.
+func TestGateAliases(t *testing.T) {
+	dg := gateDialog("g", "go test ./...")
+	for choice, want := range map[string]string{
+		"once": gate.AllowOnce, "allow": gate.AllowOnce, "yes": gate.AllowOnce,
+		"session": gate.AllowSession, "always": gate.AllowSession,
+		"deny": gate.Deny, "no": gate.Deny,
+		"stop": gate.DenyStop,
+		"#1":   gate.AllowSession, "Deny and stop": gate.DenyStop, "allow ONCE": gate.AllowOnce,
+	} {
+		_, got, err := buildAnswer(dg, AnswerOpts{Choice: choice})
+		if err != nil || got != want {
+			t.Errorf("%q -> %q (%v), want %q", choice, got, err, want)
+		}
 	}
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "maybe"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("an unknown alias must be a usage error, got %v", err)
+	}
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "1"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("a bare number is not an index (use #1), got %v", err)
+	}
+}
 
-	// A harmless dialog allows normally.
-	safe := Dialog{ID: "d3", Method: "select", Title: "Dangerous command: build dir removal",
+// A dialog that breaks the floor takes only a refusal, however the allow is spelled.
+func TestFloorAllowsOnlyRefusals(t *testing.T) {
+	dg := gateDialog("f", "git push --force origin main")
+	for _, choice := range []string{"once", "session", "#0", "#1", "Allow once"} {
+		if _, got, err := buildAnswer(dg, AnswerOpts{Choice: choice}); !errors.Is(err, ErrPolicy) {
+			t.Errorf("%q on a floor dialog -> %q (%v), want a policy refusal", choice, got, err)
+		}
+	}
+	for _, choice := range []string{"deny", "stop", "#2", "#3"} {
+		if _, _, err := buildAnswer(dg, AnswerOpts{Choice: choice}); err != nil {
+			t.Errorf("%q must be accepted on a floor dialog: %v", choice, err)
+		}
+	}
+	if _, got, err := buildAnswer(dg, AnswerOpts{Cancel: true}); err != nil || got != "cancelled" {
+		t.Errorf("cancel must always work: %q %v", got, err)
+	}
+}
+
+// pi-sup does not guess what another extension's labels mean: no aliases, only #INDEX or the
+// exact text, and on a floor or unreadable dialog nothing but --cancel.
+func TestForeignDialogs(t *testing.T) {
+	dg := Dialog{ID: "x", Method: "select", Title: "Dangerous command: rm -rf build",
 		Options: []string{"Allow once", "Allow for session", "Deny", "Decline and stop"}}
-	payload, answered, err := buildAnswer(safe, AnswerOpts{Choice: "once"})
-	if err != nil {
-		t.Fatalf("allow of a harmless dialog: %v", err)
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "once"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("an alias on a foreign dialog must be refused, got %v", err)
 	}
-	if answered != "Allow once" {
-		t.Fatalf("once resolved to %q", answered)
+	if _, got, err := buildAnswer(dg, AnswerOpts{Choice: "#2"}); err != nil || got != "Deny" {
+		t.Errorf("#2 -> %q %v", got, err)
 	}
-	if payload["value"] != "Allow once" {
-		t.Fatalf("payload = %v", payload)
+	if _, got, err := buildAnswer(dg, AnswerOpts{Choice: "allow once"}); err != nil || got != "Allow once" {
+		t.Errorf("exact text -> %q %v", got, err)
 	}
 
-	// confirm: no text means no.
-	if _, _, err := buildAnswer(Dialog{ID: "d4", Method: "confirm"}, AnswerOpts{Choice: "yes"}); err == nil {
-		t.Fatal("an unreadable confirm must not be confirmable")
-	}
-	// input: requires a value, and refuses to type into a denylisted dialog.
-	if _, _, err := buildAnswer(Dialog{ID: "d5", Method: "input", Title: "Path?"}, AnswerOpts{}); err == nil {
-		t.Fatal("input without a value must fail")
-	}
-	if _, _, err := buildAnswer(Dialog{ID: "d6", Method: "input", Title: "Dangerous: sudo rm -rf /"}, AnswerOpts{Value: "ok"}); err == nil {
-		t.Fatal("input into a denylisted dialog must fail")
-	}
-}
-
-// "once" must never resolve to a larger grant.
-func TestResolveOptionSpecificity(t *testing.T) {
-	opts := []string{"Allow for session", "Allow once", "Deny", "Decline and stop"}
-	got, err := resolveOption(opts, "once")
-	if err != nil || got != "Allow once" {
-		t.Fatalf("once -> %q (%v), want Allow once", got, err)
-	}
-	got, err = resolveOption(opts, "session")
-	if err != nil || got != "Allow for session" {
-		t.Fatalf("session -> %q (%v)", got, err)
-	}
-	got, err = resolveOption(opts, "stop")
-	if err != nil || got != "Decline and stop" {
-		t.Fatalf("stop -> %q (%v)", got, err)
-	}
-	if _, err := resolveOption([]string{"Allow once", "Allow once more"}, "once"); err == nil {
-		t.Fatal("an ambiguous choice must be refused, not guessed")
-	}
-	if got, err := resolveOption(opts, "#1"); err != nil || got != "Allow once" {
-		t.Fatalf("#1 -> %q (%v)", got, err)
-	}
-}
-
-func TestRefusalShaped(t *testing.T) {
-	for _, s := range []string{"Deny", "Decline and stop", "No", "Block", "Reject", "No thanks", "Skip"} {
-		if !refusalShaped(s) {
-			t.Errorf("%q should read as a refusal", s)
+	floor := dg
+	floor.Title = "Dangerous command: sudo rm -rf /"
+	for _, choice := range []string{"#0", "Deny", "Decline and stop"} {
+		if _, _, err := buildAnswer(floor, AnswerOpts{Choice: choice}); !errors.Is(err, ErrPolicy) {
+			t.Errorf("%q on a foreign floor dialog must be refused (only --cancel), got %v", choice, err)
 		}
 	}
-	// Every one of these contains the letters "no" or "block" somewhere and was once
-	// mistaken for a refusal, which is how `deny` could select an allow.
-	for _, s := range []string{"Allow once", "Allow now", "Yes", "Run it", "Approve", "Notebook",
-		"Don't ask again", "Allow for session"} {
-		if refusalShaped(s) {
-			t.Errorf("%q must not read as a refusal", s)
-		}
+	unreadable := Dialog{ID: "u", Method: "select", Options: []string{"Allow (no sandbox)", "Deny"}}
+	if _, _, err := buildAnswer(unreadable, AnswerOpts{Choice: "#0"}); !errors.Is(err, ErrPolicy) {
+		t.Errorf("an unreadable dialog must not be allowed, got %v", err)
 	}
 }
 
-// A refusal alias must never return an allow, whatever the dialog's wording.
-func TestDenyNeverSelectsAnAllow(t *testing.T) {
-	cases := [][]string{
-		{"Allow now", "Skip"},
-		{"Allow now"},
-		{"Yes", "Run it", "No thanks"},
-		{"Allow once", "Allow for session", "Decline"},
-		{"Yes, and don't ask again", "Deny"},
-	}
-	for _, opts := range cases {
-		got, err := resolveOption(opts, "deny")
-		if err != nil {
-			continue // no refusal available: an error is the correct outcome
-		}
-		if !refusalShaped(got) {
-			t.Fatalf("deny on %v selected %q, which is not a refusal", opts, got)
-		}
-	}
-	if _, err := resolveOption([]string{"Allow now"}, "deny"); err == nil {
-		t.Fatal("deny with no refusal option must error, not pick an allow")
+// A command cannot hide from the floor in an option.
+func TestFloorReadsOptions(t *testing.T) {
+	dg := Dialog{ID: "o", Method: "select", Title: "Run this?", Options: []string{"npm publish", "skip"}}
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "#0"}); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("a floor command in the options was allowed: %v", err)
 	}
 }
 
-// "once" must never escalate to a session-scoped grant.
-func TestOnceNeverEscalates(t *testing.T) {
-	if _, err := resolveOption([]string{"Allow for session", "Deny"}, "once"); err == nil {
-		t.Fatal("once must error when the only allow is session-scoped")
+func TestConfirmAndInput(t *testing.T) {
+	floor := Dialog{ID: "c", Method: "confirm", Title: "Run sudo make install?"}
+	if _, _, err := buildAnswer(floor, AnswerOpts{Choice: "yes"}); !errors.Is(err, ErrPolicy) {
+		t.Errorf("confirming a floor command must be refused, got %v", err)
 	}
-	if got, err := resolveOption([]string{"Allow once", "Allow for session", "Deny"}, "once"); err != nil || got != "Allow once" {
-		t.Fatalf("once -> %q (%v)", got, err)
+	if _, got, err := buildAnswer(floor, AnswerOpts{Choice: "no"}); err != nil || got != "false" {
+		t.Errorf("no -> %q %v", got, err)
 	}
-	if got, err := resolveOption([]string{"Allow for session", "Deny"}, "session"); err != nil || got != "Allow for session" {
-		t.Fatalf("session -> %q (%v)", got, err)
+	ok := Dialog{ID: "i", Method: "input", Title: "Branch name?"}
+	if _, got, err := buildAnswer(ok, AnswerOpts{Value: "feature/x"}); err != nil || got != "feature/x" {
+		t.Errorf("input -> %q %v", got, err)
 	}
-	// A knowingly-risky option is not chosen by an alias.
-	if _, err := resolveOption([]string{"Run anyway (not recommended)", "Deny"}, "once"); err == nil {
-		t.Fatal("an elevated option must not be chosen by a bare once")
-	}
-	if got, err := resolveOption([]string{"Run anyway (not recommended)", "Deny"}, "#0"); err != nil || got != "Run anyway (not recommended)" {
-		t.Fatalf("an explicit index must still work: %q (%v)", got, err)
+	if _, _, err := buildAnswer(ok, AnswerOpts{}); !errors.Is(err, ErrUsage) {
+		t.Errorf("input without --value must be a usage error, got %v", err)
 	}
 }
 
-// On a denylisted dialog the only accepted answer is a refusal-shaped option.
-func TestDenyPathOnDenylistedDialog(t *testing.T) {
-	dg := Dialog{ID: "d9", Method: "select",
-		Title:   "Dangerous command: sudo rm -rf /",
-		Options: []string{"Allow now", "Run anyway (not recommended)", "Skip"}}
-	payload, answered, err := buildAnswer(dg, AnswerOpts{Choice: "deny"})
-	if err != nil {
-		t.Fatalf("deny must work here: %v", err)
+func TestDenyValue(t *testing.T) {
+	g := gateDialog("g", "sudo ls")
+	if v := denyValue(&g)["value"]; v != gate.Deny {
+		t.Errorf("gate dialog auto-deny = %v, want %q", v, gate.Deny)
 	}
-	if answered != "Skip" || payload["value"] != "Skip" {
-		t.Fatalf("deny on a denylisted dialog answered %q", answered)
+	foreign := &Dialog{ID: "f", Method: "select", Options: []string{"Allow, never deny again", "Reject"}}
+	if v := denyValue(foreign); v["cancelled"] != true {
+		t.Errorf("foreign dialog auto-deny = %v, want cancelled", v)
 	}
-	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "once"}); err == nil {
-		t.Fatal("once on a denylisted dialog must be refused")
+	c := &Dialog{ID: "c", Method: "confirm"}
+	if v := denyValue(c); v["confirmed"] != false {
+		t.Errorf("confirm auto-deny = %v, want confirmed=false", v)
 	}
 }
 
 func TestDialogTextCoversOptions(t *testing.T) {
 	dg := Dialog{Title: "Confirm", Options: []string{"sudo rm -rf /"}}
-	if !strings.Contains(dialogText(dg), "sudo") {
-		t.Fatal("dialogText must include options")
-	}
-}
-
-// An allow option that happens to contain a refusal word ("no", "never", "skip", "stop") is
-// still an allow. Treating it as a refusal let it through the deny-only gate on a denylisted
-// dialog, and let the deny alias select it.
-func TestAllowWithRefusalWordIsNotARefusal(t *testing.T) {
-	for _, s := range []string{"Allow (no sandbox)", "Yes, never ask again", "Allow and skip future prompts",
-		"Run anyway, stop asking", "Allow, no more prompts", "Always allow"} {
-		if refusalShaped(s) {
-			t.Errorf("%q must not read as a refusal", s)
-		}
-	}
-	if got, err := resolveOption([]string{"Allow, no more prompts", "Skip"}, "deny"); err != nil || got != "Skip" {
-		t.Fatalf("deny picked %q (%v), want Skip", got, err)
-	}
-}
-
-func TestDenylistGateRejectsAllowWithRefusalWord(t *testing.T) {
-	dg := Dialog{ID: "g", Method: "select", Title: "Dangerous command: sudo rm -rf /",
-		Options: []string{"Allow (no sandbox)", "Allow for session", "Deny"}}
-	if _, ans, err := buildAnswer(dg, AnswerOpts{Choice: "#0"}); err == nil {
-		t.Fatalf("denylisted dialog accepted %q", ans)
-	}
-	unreadable := Dialog{ID: "u", Method: "select", Options: []string{"Allow (no sandbox)", "Deny"}}
-	if _, ans, err := buildAnswer(unreadable, AnswerOpts{Choice: "#0"}); err == nil {
-		t.Fatalf("unreadable dialog accepted %q", ans)
-	}
-}
-
-// Auto-deny must pick a real refusal, not the first option containing the letters "deny".
-func TestDenyValuePicksARefusal(t *testing.T) {
-	dg := &Dialog{ID: "v", Method: "select", Options: []string{"Allow, never deny again", "Reject"}}
-	if got := denyValue(dg)["value"]; got != "Reject" {
-		t.Fatalf("denyValue chose %v, want Reject", got)
+	if floorReason(dg) == "" {
+		t.Fatal("the floor must read the options")
 	}
 }

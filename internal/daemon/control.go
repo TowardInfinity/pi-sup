@@ -30,6 +30,7 @@ type Request struct {
 	Cancel    bool   `json:"cancel,omitempty"`
 	Until     string `json:"until,omitempty"`
 	N         int    `json:"n,omitempty"`
+	Since     uint64 `json:"since,omitempty"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
 }
 
@@ -144,7 +145,7 @@ func (d *Daemon) handleConn(conn net.Conn) {
 	}
 
 	// The request is authenticated, so a long wait gets the longer deadline it needs.
-	if req.Cmd == "wait" {
+	if req.Cmd == "wait" || req.Cmd == "events" {
 		wait := time.Duration(req.TimeoutMS) * time.Millisecond
 		if wait <= 0 {
 			wait = 5 * time.Minute
@@ -220,6 +221,12 @@ func (d *Daemon) dispatch(req Request) Response {
 			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
 		return Response{OK: true, Data: st}
+	case "events":
+		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
+		if timeout <= 0 {
+			timeout = 25 * time.Second
+		}
+		return Response{OK: true, Data: d.EventsSince(context.Background(), req.Since, req.N, timeout)}
 	case "stop":
 		go d.Stop("stop requested")
 		return Response{OK: true, Data: "stopping"}

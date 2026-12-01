@@ -142,7 +142,7 @@ func TestAnswerDenylistedIsRefused(t *testing.T) {
 	}
 	waitFor(t, "dialog", func() bool { return len(d2.Status().Pending) == 1 })
 	dg := d2.Status().Pending[0]
-	if _, err := d2.Answer(dg.ID, "once"); err == nil || !strings.Contains(err.Error(), "denylist") {
+	if _, err := d2.Answer(dg.ID, "once"); err == nil || !strings.Contains(err.Error(), "floor rule") {
 		t.Fatalf("allow of a denylisted command was not refused: %v", err)
 	}
 	if _, err := d2.Answer(dg.ID, "deny"); err != nil {
@@ -241,6 +241,39 @@ func TestFastRunSettlesIdle(t *testing.T) {
 				t.Fatalf("run %d: still %q after a settled run (run_pending=%v)", i, st.State, st.RunPending)
 			}
 			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// pi gets the gate extension unless --no-gate, so every shell command asks the supervisor.
+func TestGateIsLoaded(t *testing.T) {
+	for _, noGate := range []bool{false, true} {
+		stateDir := t.TempDir()
+		d := New(Config{Name: "g", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: stateDir, NoGate: noGate})
+		if err := d.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Prompt(context.Background(), "args:", ""); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		waitFor(t, "args note", func() bool {
+			for _, r := range d.Log(50) {
+				if m, ok := strings.CutPrefix(r.Str("message"), "ARGS="); ok {
+					got = strings.Fields(m)
+					return true
+				}
+			}
+			return false
+		})
+		d.Shutdown()
+		ext := filepath.Join(stateDir, "pi-sup-gate.ts")
+		loaded := len(got) >= 4 && got[2] == "-e" && got[3] == ext
+		if loaded == noGate {
+			t.Errorf("no_gate=%v: pi args %v", noGate, got)
+		}
+		if _, err := os.Stat(ext); (err == nil) == noGate {
+			t.Errorf("no_gate=%v: extension file present=%v", noGate, err == nil)
 		}
 	}
 }

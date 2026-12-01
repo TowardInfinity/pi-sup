@@ -40,7 +40,8 @@ var version = "dev"
 
 const usage = `pi-sup - supervise a pi coding agent over RPC
 
-  pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [-- pi args...]
+  pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [--no-gate]
+                [-- pi args...]
   pi-sup status [--name NAME]
   pi-sup wait   [--until settled|idle|dialog] [--timeout SECONDS] [--name NAME]
   pi-sup prompt <message> [--behavior steer|followUp] [--name NAME]
@@ -50,6 +51,7 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup answer <dialog-id> [once|session|deny|stop|yes|no|#INDEX|exact option] [--value TEXT] [--cancel]
   pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
+  pi-sup watch  [-n N] [--json] [--deltas] [--name NAME]   (live log until the daemon stops)
   pi-sup stop   [--name NAME]
   pi-sup version
   pi-sup serve  (foreground; what start spawns)
@@ -102,6 +104,8 @@ func run(cmd string, args []string) error {
 		return cmdStop(args)
 	case "log":
 		return cmdLog(args)
+	case "watch":
+		return cmdWatch(args)
 	case "last":
 		return cmdLast(args)
 	case "wait":
@@ -161,7 +165,8 @@ func cmdStart(args []string) error {
 	fs.StringVar(&cfg.Bin, "bin", envOr("PI_SUP_BIN", "pi"), "pi binary")
 	fs.IntVar(&cfg.IdleMin, "idle-min", 0, "nudge pi after this many idle minutes (0 = off)")
 	fs.StringVar(&cfg.Nudge, "nudge", "", "nudge text (default: <dir>/.pi-nudge, then a generic line)")
-	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "leave denylisted dialogs for the human instead of auto-denying")
+	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "leave dialogs that break the floor for the human instead of auto-denying")
+	fs.BoolVar(&cfg.NoGate, "no-gate", false, "do not load pi-sup's gate extension (only use with your own permission extension)")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "%v", err)
 	}
@@ -212,6 +217,9 @@ func cmdStart(args []string) error {
 	}
 	if cfg.NoAutoDeny {
 		childArgs = append(childArgs, "--no-auto-deny")
+	}
+	if cfg.NoGate {
+		childArgs = append(childArgs, "--no-gate")
 	}
 	if len(cfg.Args) > 0 {
 		childArgs = append(append(childArgs, "--"), cfg.Args...)
@@ -294,7 +302,8 @@ func cmdServe(args []string) error {
 	fs.StringVar(&cfg.Bin, "bin", envOr("PI_SUP_BIN", "pi"), "pi binary")
 	fs.IntVar(&cfg.IdleMin, "idle-min", 0, "nudge after this many idle minutes")
 	fs.StringVar(&cfg.Nudge, "nudge", "", "nudge text")
-	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "do not auto-deny denylisted dialogs")
+	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "do not auto-deny dialogs that break the floor")
+	fs.BoolVar(&cfg.NoGate, "no-gate", false, "do not load pi-sup's gate extension")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "%v", err)
 	}

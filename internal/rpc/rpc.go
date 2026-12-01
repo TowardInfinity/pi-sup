@@ -97,6 +97,8 @@ type Client struct {
 	waitErr  error
 	dropped  atomic.Int64
 	longest  atomic.Int64
+
+	tree procTree // pi and its descendants: a process group on unix, a job object on Windows
 }
 
 // New prepares the process and its pipes without starting anything. Start does that: the split
@@ -145,6 +147,7 @@ func (c *Client) Start(onRecord func(Record)) error {
 		c.closePipes()
 		return fmt.Errorf("start %s: %w", c.cmd.Path, err)
 	}
+	c.tree.attach(c.cmd)
 	// The child owns the write ends now; drop the parent's copies or the reader never sees EOF.
 	_ = c.outW.Close()
 	_ = c.errW.Close()
@@ -362,10 +365,10 @@ func (c *Client) KillProcessGroup() {
 	}
 	// Only if something is still in the group: killing a group id that has been reused for a
 	// stranger's process would be the worst kind of cleanup.
-	if !processGroupAlive(c.cmd.Process.Pid) {
+	if !c.tree.alive(c.cmd) {
 		return
 	}
-	killTree(c.cmd)
+	c.tree.kill(c.cmd)
 }
 
 func (c *Client) Close(grace time.Duration) error {
@@ -374,7 +377,7 @@ func (c *Client) Close(grace time.Duration) error {
 	case <-c.done:
 		return nil
 	case <-time.After(grace):
-		killTree(c.cmd)
+		c.tree.kill(c.cmd)
 		<-c.done
 		return fmt.Errorf("pi did not exit within %s; killed", grace)
 	}

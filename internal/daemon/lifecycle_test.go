@@ -189,3 +189,47 @@ func TestLastIsTheNewestReplyEvenWhenLong(t *testing.T) {
 		t.Fatalf("last returned %d bytes, want the %d-byte newest reply", len(got), len(long))
 	}
 }
+
+// watch follows the log by seq: it gets each record once, waits for the next one, and learns
+// when records it never saw fell out of the ring.
+func TestEventsSince(t *testing.T) {
+	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	if page := d.EventsSince(context.Background(), 0, 0, 10*time.Millisecond); len(page.Events) != 0 || page.Next != 0 {
+		t.Fatalf("empty log: %+v", page)
+	}
+	d.handle(rpcRecord("agent_start", nil))
+	d.handle(rpcRecord("message_update", nil))
+	d.handle(rpcRecord("message_update", nil)) // merged into the one before
+	d.handle(rpcRecord("agent_end", nil))
+	page := d.EventsSince(context.Background(), 0, 0, time.Second)
+	if len(page.Events) != 3 || page.Next != 3 || page.Dropped {
+		t.Fatalf("first page: %+v", page)
+	}
+	if page.Events[2].Str("type") != "agent_end" {
+		t.Fatalf("order: %+v", page.Events)
+	}
+
+	got := make(chan Events, 1)
+	go func() { got <- d.EventsSince(context.Background(), page.Next, 0, 5*time.Second) }()
+	time.Sleep(50 * time.Millisecond)
+	d.handle(rpcRecord("agent_settled", nil))
+	select {
+	case p := <-got:
+		if len(p.Events) != 1 || p.Events[0].Str("type") != "agent_settled" || p.Next != 4 {
+			t.Fatalf("long poll: %+v", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the long poll did not wake on a new record")
+	}
+
+	for i := 0; i < maxEvents+10; i++ {
+		d.handle(rpcRecord("tool_execution_start", nil))
+	}
+	p := d.EventsSince(context.Background(), 4, 0, time.Second)
+	if !p.Dropped || len(p.Events) != maxEvents {
+		t.Fatalf("after overflow: dropped=%v n=%d", p.Dropped, len(p.Events))
+	}
+	if tail := d.EventsSince(context.Background(), 0, 5, time.Second); len(tail.Events) != 5 {
+		t.Fatalf("n=5 gave %d", len(tail.Events))
+	}
+}

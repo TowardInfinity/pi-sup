@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 	"github.com/TowardInfinity/pi-sup/internal/policy"
 	"github.com/TowardInfinity/pi-sup/internal/rpc"
 )
@@ -47,6 +48,7 @@ type Config struct {
 	IdleMin    int      `json:"idle_min,omitempty"`
 	Nudge      string   `json:"nudge,omitempty"`
 	NoAutoDeny bool     `json:"no_auto_deny,omitempty"`
+	NoGate     bool     `json:"no_gate,omitempty"` // do not load pi-sup's own gate extension into pi
 }
 
 // Dialog is one pending (or answered) permission request from pi.
@@ -99,6 +101,7 @@ type Daemon struct {
 	prompts  int
 	nudges   int
 	events   []rpc.Record
+	seq      uint64 // seq of the newest record in events; each stored record carries its own
 	lastText string // the newest assistant reply, kept outside the ring so eviction cannot lose it
 	dialogs  map[string]*Dialog
 	answered int
@@ -202,7 +205,15 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}
 	}()
 
-	client, err := rpc.New(rpc.Options{Bin: d.cfg.Bin, Args: d.cfg.Args, Dir: d.cfg.Dir})
+	args := d.cfg.Args
+	if !d.cfg.NoGate {
+		ext, err := gate.Install(d.cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		args = append([]string{"-e", ext}, args...)
+	}
+	client, err := rpc.New(rpc.Options{Bin: d.cfg.Bin, Args: args, Dir: d.cfg.Dir})
 	if err != nil {
 		return err
 	}
@@ -394,9 +405,13 @@ func (d *Daemon) handle(rec rpc.Record) {
 	sum := summarize(rec)
 	if typ == "message_update" && len(d.events) > 0 && d.events[len(d.events)-1].Str("type") == "message_update" {
 		// One record per streamed delta would push everything else out of the ring within
-		// one long reply; the newest partial says all the older ones did.
+		// one long reply; the newest partial says all the older ones did. It keeps the seq of
+		// the record it replaces, so seqs in the ring stay contiguous.
+		sum["seq"] = d.seq
 		d.events[len(d.events)-1] = sum
 	} else {
+		d.seq++
+		sum["seq"] = d.seq
 		d.events = append(d.events, sum)
 	}
 	if typ == "message_end" {
@@ -431,10 +446,7 @@ func (d *Daemon) handle(rec rpc.Record) {
 		d.openDialogLocked(rec)
 	}
 	d.mu.Unlock()
-
-	if typ == "extension_ui_request" || typ == "agent_settled" || typ == "agent_end" {
-		d.broadcast()
-	}
+	d.broadcast() // every record: `watch` follows the log live
 }
 
 func (d *Daemon) openDialogLocked(rec rpc.Record) {
@@ -480,18 +492,18 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 	}
 }
 
+// denyValue is the automatic answer to a dialog that breaks the floor.
 func denyValue(dg *Dialog) map[string]any {
-	switch dg.Method {
-	case "confirm":
-		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "confirmed": false}
-	case "select":
-		// The same classifier the deny alias uses: a substring test for "deny" once picked
-		// "Allow, never deny again".
-		if o, err := pickRefusal(dg.Options); err == nil {
-			return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": o}
-		}
+	out := map[string]any{"type": "extension_ui_response", "id": dg.ID}
+	switch {
+	case dg.Method == "confirm":
+		out["confirmed"] = false
+	case dg.Method == "select" && gate.Owns(dg.Title, dg.Options):
+		out["value"] = gate.Deny
+	default:
+		out["cancelled"] = true
 	}
-	return map[string]any{"type": "extension_ui_response", "id": dg.ID, "cancelled": true}
+	return out
 }
 
 func (d *Daemon) respond(id string, payload map[string]any) {
@@ -767,325 +779,119 @@ func (d *Daemon) AnswerWith(id string, opts AnswerOpts) (Dialog, error) {
 	return out, nil
 }
 
-// dialogText is every piece of text a dialog carries, so a command cannot hide from the denylist
-// in a field the check never looked at.
+// dialogText is every piece of text a dialog carries, so a command cannot hide from the floor in
+// a field the check never looked at.
 func dialogText(dg Dialog) string {
-	parts := []string{dg.Title, dg.Message}
+	title := dg.Title
+	if gate.Owns(title, dg.Options) {
+		title = strings.TrimPrefix(title, gate.TitlePrefix) // the gate's own name is not the command
+	}
+	parts := []string{title, dg.Message}
 	parts = append(parts, dg.Options...)
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-// wordSet splits an option into lowercase words. Substring matching is what made "Allow now"
-// look like a refusal because the letters "no" appear inside it; words cannot be fooled that way.
-func wordSet(s string) map[string]bool {
-	set := make(map[string]bool, 8)
-	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
-	}) {
-		set[w] = true
+// floorReason says why only a refusal may answer this dialog, or returns "" when any answer may.
+func floorReason(dg Dialog) string {
+	if m := policy.Match(dialogText(dg)); m != "" {
+		return "it breaks the floor rule \"" + m + "\""
 	}
-	return set
+	if strings.TrimSpace(dg.Title) == "" && strings.TrimSpace(dg.Message) == "" {
+		return "it has no readable text"
+	}
+	return ""
 }
 
-// refusalWords are the words an option may use to say no. They match whole words only.
-var refusalWords = []string{"deny", "denied", "decline", "reject", "refuse", "refused", "block",
-	"cancel", "stop", "no", "never", "abort", "quit", "skip", "nope", "dismiss"}
-
-// refusalRank orders refusals strongest first when an answer has to pick one of several.
-var refusalRank = []string{"deny", "denied", "decline", "reject", "refuse", "block", "stop",
-	"cancel", "no", "never", "abort", "quit", "skip", "nope", "dismiss"}
-
-// elevatedHints mark an option that grants more, or grants it knowingly. A bare "once" or
-// "session" alias will not pick one of these: they need the exact text or an index.
-var elevatedHints = []string{"anyway", "not recommended", "i understand", "i know", "risk",
-	"unblock", "bypass", "disable", "ignore", "force", "dangerous", "unsafe"}
-
-// allowWords mark an option that grants something. An option carrying one is never a refusal,
-// whatever else it says: "Allow (no sandbox)" and "Yes, never ask again" contain refusal words
-// but grant the action. Wording that mixes both fails safe: it cannot pass as a deny, and
-// --cancel always can.
-var allowWords = []string{"allow", "allowed", "yes", "approve", "approved", "accept", "proceed",
-	"permit", "grant", "trust", "always", "ok", "okay", "continue", "run", "execute", "confirm"}
-
-// refusalShaped reports whether an option reads as a refusal.
-func refusalShaped(opt string) bool {
-	w := wordSet(opt)
-	for _, aw := range allowWords {
-		if w[aw] {
-			return false
-		}
-	}
-	for _, rw := range refusalWords {
-		if w[rw] {
-			return true
-		}
-	}
-	lo := " " + strings.ToLower(strings.Join(strings.Fields(opt), " ")) + " "
-	for _, ph := range []string{"not now", "no thanks"} {
-		if strings.Contains(lo, ph) {
-			return true
-		}
-	}
-	return false
-}
-
-// sessionScoped reports whether an allow option grants more than one action.
-func sessionScoped(opt string) bool {
-	w := wordSet(opt)
-	lo := strings.ToLower(opt)
-	return w["session"] || w["always"] || w["again"] || w["rest"] ||
-		strings.Contains(lo, "for session") || strings.Contains(lo, "from now on")
-}
-
-// elevated reports whether an allow option needs an explicit choice.
-func elevated(opt string) bool {
-	lo := strings.ToLower(opt)
-	for _, h := range elevatedHints {
-		if strings.Contains(lo, h) {
-			return true
-		}
-	}
-	return false
-}
-
-// buildAnswer turns a dialog plus an answer into the protocol payload, enforcing the policy.
+// buildAnswer turns a dialog plus an answer into the protocol payload, enforcing the floor.
+//
+// A gate dialog has fixed labels, so the aliases map onto them exactly. A dialog from any other
+// extension is answered by #INDEX or its exact option text: pi-sup does not guess what someone
+// else's wording means. When the dialog breaks the floor or has no text, the only answers
+// accepted are refusals: Deny or Deny and stop on a gate dialog, no on a confirm, and --cancel.
 func buildAnswer(dg Dialog, opts AnswerOpts) (map[string]any, string, error) {
-	text := dialogText(dg)
-	matched := policy.Match(text)
-	unreadable := strings.TrimSpace(dg.Title) == "" && strings.TrimSpace(dg.Message) == ""
-
-	if opts.Cancel {
-		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "cancelled": true}, "cancelled", nil
+	reply := func(key string, v any) map[string]any {
+		return map[string]any{"type": "extension_ui_response", "id": dg.ID, key: v}
 	}
+	if opts.Cancel {
+		return reply("cancelled", true), "cancelled", nil
+	}
+	blocked := floorReason(dg)
 
-	if dg.Method == "input" || dg.Method == "editor" {
+	switch dg.Method {
+	case "input", "editor":
 		if opts.Value == "" {
 			return nil, "", fmt.Errorf("%w: %s dialogs need --value TEXT (or --cancel)", ErrUsage, dg.Method)
 		}
-		if matched != "" || unreadable {
-			reason := "it has no readable text"
-			if matched != "" {
-				reason = "it matches the denylist"
-			}
-			return nil, "", fmt.Errorf("%w: refusing to type into a dialog because %s; use --cancel", ErrPolicy, reason)
+		if blocked != "" {
+			return nil, "", fmt.Errorf("%w: refusing to type into a dialog because %s; use --cancel", ErrPolicy, blocked)
 		}
-		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": opts.Value}, opts.Value, nil
-	}
-
-	if dg.Method == "confirm" {
+		return reply("value", opts.Value), opts.Value, nil
+	case "confirm":
 		v, err := resolveYesNo(opts.Choice)
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
 		}
-		if v && (matched != "" || unreadable) {
-			reason := "the dialog has no readable text"
-			if matched != "" {
-				reason = "the dialog matches the denylist (" + matched + ")"
-			}
-			return nil, "", fmt.Errorf("%w: refusing to confirm because %s; answer no, or --cancel", ErrPolicy, reason)
+		if v && blocked != "" {
+			return nil, "", fmt.Errorf("%w: refusing to confirm because %s; answer no, or --cancel", ErrPolicy, blocked)
 		}
-		return map[string]any{"type": "extension_ui_response", "id": dg.ID, "confirmed": v}, fmt.Sprint(v), nil
+		return reply("confirmed", v), fmt.Sprint(v), nil
 	}
 
-	// select
-	opt, err := resolveOption(dg.Options, opts.Choice)
+	opt, err := resolveOption(dg, opts.Choice)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
 	}
-	if matched != "" || unreadable {
-		if !refusalShaped(opt) {
-			reason := "the dialog has no readable text"
-			if matched != "" {
-				reason = "the dialog matches the denylist (" + matched + ")"
-			}
-			return nil, "", fmt.Errorf("%w: only a deny answer is allowed because %s; got %q — use deny or --cancel", ErrPolicy, reason, opt)
-		}
+	if blocked != "" && !(gate.Owns(dg.Title, dg.Options) && (opt == gate.Deny || opt == gate.DenyStop)) {
+		return nil, "", fmt.Errorf("%w: only deny, stop or --cancel may answer because %s; got %q", ErrPolicy, blocked, opt)
 	}
-	return map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": opt}, opt, nil
+	return reply("value", opt), opt, nil
 }
 
 func resolveYesNo(choice string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(choice)) {
-	case "yes", "y", "true", "1", "allow", "once", "confirm":
+	case "yes", "y", "true", "allow", "once", "confirm":
 		return true, nil
-	case "no", "n", "false", "0", "deny", "cancel":
+	case "no", "n", "false", "deny", "cancel":
 		return false, nil
 	}
 	return false, fmt.Errorf("not a yes/no answer: %q", choice)
 }
 
-// resolveOption maps a choice onto one option.
-//
-// The rules exist to make one promise true: a refusal alias can never select an allow, and an
-// allow alias can never select a larger grant than the caller asked for.
-//
-//   - exact text and #index are taken as given (the caller named them);
-//   - "deny" and friends may only pick an option that reads as a refusal, strongest first;
-//   - "once" may only pick a single-use allow, and errors rather than fall through to a
-//     session-scoped one;
-//   - "session" prefers a session-scoped allow, and never picks a knowingly-risky one.
-func resolveOption(options []string, choice string) (string, error) {
+// gateAliases maps the CLI's answer words onto the gate's fixed labels.
+var gateAliases = map[string]string{
+	"once": gate.AllowOnce, "allow": gate.AllowOnce, "yes": gate.AllowOnce, "y": gate.AllowOnce,
+	"session": gate.AllowSession, "always": gate.AllowSession,
+	"deny": gate.Deny, "no": gate.Deny, "n": gate.Deny,
+	"stop": gate.DenyStop,
+}
+
+// resolveOption maps a choice onto one of the dialog's options: #INDEX, the exact text (case
+// ignored), or, on a gate dialog only, one of the aliases.
+func resolveOption(dg Dialog, choice string) (string, error) {
 	c := strings.TrimSpace(choice)
 	if c == "" {
 		return "", errors.New("empty answer")
 	}
-	if strings.HasPrefix(c, "#") {
-		c = strings.TrimPrefix(c, "#")
-	}
-	if n, err := strconv.Atoi(c); err == nil {
-		if n < 0 || n >= len(options) {
-			return "", fmt.Errorf("option index %d out of range (0..%d)", n, len(options)-1)
+	if rest, ok := strings.CutPrefix(c, "#"); ok {
+		n, err := strconv.Atoi(rest)
+		if err != nil || n < 0 || n >= len(dg.Options) {
+			return "", fmt.Errorf("option %s is not one of #0..#%d", c, len(dg.Options)-1)
 		}
-		return options[n], nil
+		return dg.Options[n], nil
 	}
-
-	low := strings.ToLower(c)
-	for _, o := range options {
-		if strings.ToLower(strings.TrimSpace(o)) == low {
+	for _, o := range dg.Options {
+		if strings.EqualFold(strings.TrimSpace(o), c) {
 			return o, nil
 		}
 	}
-
-	switch low {
-	case "deny", "n", "no", "decline", "reject", "refuse", "block", "cancel", "abort", "quit":
-		return pickRefusal(options)
-	case "stop", "s":
-		// Prefer an option that actually stops the agent; fall back to any refusal.
-		if opt, ok := pickWord(options, "stop"); ok {
+	if gate.Owns(dg.Title, dg.Options) {
+		if opt, ok := gateAliases[strings.ToLower(c)]; ok {
 			return opt, nil
 		}
-		if opt, err := pickRefusal(options); err == nil {
-			return opt, nil
-		}
-		return "", fmt.Errorf("no option reads as a stop or refusal (options: %s) — use --cancel",
-			strings.Join(options, " | "))
-	case "once", "allow", "y", "yes", "approve", "ok", "okay":
-		return pickAllow(options, false, c)
-	case "session", "always", "a":
-		return pickAllow(options, true, c)
+		return "", fmt.Errorf("%q is not an answer; use once, session, deny or stop", choice)
 	}
-
-	// Otherwise treat the choice as a fragment of one option's text: unique, or ambiguous.
-	var hits []string
-	for _, o := range options {
-		if strings.Contains(strings.ToLower(o), low) {
-			hits = append(hits, o)
-		}
-	}
-	switch len(hits) {
-	case 1:
-		return hits[0], nil
-	case 0:
-		return "", fmt.Errorf("no option matches %q (options: %s)", choice, strings.Join(options, " | "))
-	default:
-		return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
-			choice, strings.Join(hits, " | "))
-	}
-}
-
-// pickWord returns the only refusal-shaped option that contains w, if there is exactly one.
-func pickWord(options []string, w string) (string, bool) {
-	var hits []string
-	for _, o := range options {
-		if refusalShaped(o) && wordSet(o)[w] {
-			hits = append(hits, o)
-		}
-	}
-	if len(hits) == 1 {
-		return hits[0], true
-	}
-	return "", false
-}
-
-// pickRefusal returns an option that reads as a refusal. It never returns an allow.
-func pickRefusal(options []string) (string, error) {
-	var pool []string
-	for _, o := range options {
-		if refusalShaped(o) {
-			pool = append(pool, o)
-		}
-	}
-	if len(pool) == 0 {
-		return "", fmt.Errorf("no option reads as a refusal (options: %s) — use --cancel to dismiss the dialog",
-			strings.Join(options, " | "))
-	}
-	if len(pool) == 1 {
-		return pool[0], nil
-	}
-	for _, rw := range refusalRank {
-		var hits []string
-		for _, o := range pool {
-			if wordSet(o)[rw] {
-				hits = append(hits, o)
-			}
-		}
-		if len(hits) == 1 {
-			return hits[0], nil
-		}
-	}
-	return "", fmt.Errorf("several options read as a refusal (%s) — pass the index (#0, #1, …) or the exact option",
-		strings.Join(pool, " | "))
-}
-
-// pickAllow returns an allow option. Without session, only a single-use option is acceptable:
-// silently escalating "once" to "for session" is the mistake this function exists to prevent.
-func pickAllow(options []string, session bool, choice string) (string, error) {
-	var allow []string
-	for _, o := range options {
-		if refusalShaped(o) || elevated(o) {
-			continue
-		}
-		allow = append(allow, o)
-	}
-	if len(allow) == 0 {
-		return "", fmt.Errorf("no option reads as an allow (options: %s) — use --cancel",
-			strings.Join(options, " | "))
-	}
-
-	if session {
-		var scoped []string
-		for _, o := range allow {
-			if sessionScoped(o) {
-				scoped = append(scoped, o)
-			}
-		}
-		switch len(scoped) {
-		case 1:
-			return scoped[0], nil
-		case 0:
-			if len(allow) == 1 {
-				return allow[0], nil
-			}
-			return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
-				choice, strings.Join(allow, " | "))
-		default:
-			return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
-				choice, strings.Join(scoped, " | "))
-		}
-	}
-
-	var single []string
-	for _, o := range allow {
-		if !sessionScoped(o) {
-			single = append(single, o)
-		}
-	}
-	switch len(single) {
-	case 1:
-		return single[0], nil
-	case 0:
-		var scoped []string
-		for _, o := range allow {
-			if sessionScoped(o) {
-				scoped = append(scoped, o)
-			}
-		}
-		return "", fmt.Errorf("the only allow here is session-scoped (%s) — pass its index or exact text if you mean it, otherwise --cancel",
-			strings.Join(scoped, " | "))
-	default:
-		return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
-			choice, strings.Join(single, " | "))
-	}
+	return "", fmt.Errorf("no option is %q (options: %s); this dialog is not from pi-sup's gate, so pass #INDEX or the exact text",
+		choice, strings.Join(dg.Options, " | "))
 }
 
 // Wait blocks until the condition holds, a dialog opens, or the timeout expires.
@@ -1128,6 +934,57 @@ func (d *Daemon) Wait(ctx context.Context, until string, timeout time.Duration) 
 			return d.Status(), ctx.Err()
 		case <-d.done:
 			return d.Status(), nil
+		}
+	}
+}
+
+// Events is one page of the live log for `watch`.
+type Events struct {
+	Next    uint64       `json:"next"`    // pass back as since to get what follows
+	Events  []rpc.Record `json:"events"`  // oldest first
+	Dropped bool         `json:"dropped"` // records after since left the ring before this call
+}
+
+// EventsSince returns the records newer than since, at most the last n of them when n > 0. When
+// there are none yet it waits for one, up to timeout, so a watcher can long-poll.
+func (d *Daemon) EventsSince(ctx context.Context, since uint64, n int, timeout time.Duration) Events {
+	ch := make(chan struct{}, 1)
+	d.mu.Lock()
+	d.waiters[ch] = struct{}{}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.waiters, ch)
+		d.mu.Unlock()
+	}()
+	deadline := time.After(timeout)
+	for {
+		d.mu.Lock()
+		page := Events{Next: d.seq}
+		if since > d.seq { // a restarted daemon: the watcher's position means nothing here
+			since = 0
+		}
+		first := d.seq - uint64(len(d.events)) + 1 // seq of events[0]
+		if since+1 < first {
+			page.Dropped = since != 0
+			since = first - 1
+		}
+		page.Events = append([]rpc.Record(nil), d.events[since+1-first:]...)
+		d.mu.Unlock()
+		if n > 0 && len(page.Events) > n {
+			page.Events = page.Events[len(page.Events)-n:]
+		}
+		if len(page.Events) > 0 {
+			return page
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			return page
+		case <-ctx.Done():
+			return page
+		case <-d.done:
+			return page
 		}
 	}
 }
