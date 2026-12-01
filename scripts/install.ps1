@@ -18,7 +18,10 @@
     Where pi-sup.exe goes (default: %LOCALAPPDATA%\Microsoft\WindowsApps).
 
 .PARAMETER Version
-    Release tag (default: the newest pi-sup-v* release).
+    Release tag (default: $env:PI_SUP_VERSION, else the newest v* release).
+
+.NOTES
+    Environment: PI_SUP_REPO (owner/repo), PI_SUP_VERSION (tag), PI_SUP_BIN_DIR (install dir).
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +32,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:PI_SUP_REPO) { $env:PI_SUP_REPO } else { 'TowardInfinity/pi-sup' }
+
+# Env vars mirror install.sh so CI and docs can drive either installer the same way.
+if (-not $Version -and $env:PI_SUP_VERSION) { $Version = $env:PI_SUP_VERSION }
+if (-not $InstallDir -and $env:PI_SUP_BIN_DIR) { $InstallDir = $env:PI_SUP_BIN_DIR }
 
 if (-not $Target) {
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
@@ -46,7 +53,7 @@ if (-not $Version) {
     $Version = $latest.tag_name
 }
 
-$asset = "pi-sup-$Version-$Target.exe"
+if ($Target -like 'windows-*') { $asset = "pi-sup-$Version-$Target.exe" } else { $asset = "pi-sup-$Version-$Target" }
 $base = "https://github.com/$repo/releases/download/$Version"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("pi-sup-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -68,8 +75,12 @@ try {
     Write-Host "checksum ok"
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    $dest = Join-Path $InstallDir 'pi-sup.exe'
+    $leaf = if ($Target -like 'windows-*') { 'pi-sup.exe' } else { 'pi-sup' }
+    $dest = Join-Path $InstallDir $leaf
     Move-Item -Path $file -Destination $dest -Force
+    # Downloaded files land 0644; a Unix-targeted install from this script needs the bit set.
+    $onWindows = (Get-Variable IsWindows -ErrorAction SilentlyContinue) -and $IsWindows
+    if (-not $onWindows -and $Target -notlike 'windows-*') { & chmod +x $dest }
     Write-Host "installed $dest"
     # Only run the binary on its own platform (a cross-arch install for testing would otherwise fail)
     $native = (-not (Get-Variable IsWindows -ErrorAction SilentlyContinue)) -or $IsWindows
