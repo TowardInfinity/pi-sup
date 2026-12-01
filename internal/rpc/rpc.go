@@ -96,6 +96,7 @@ type Client struct {
 	errMu    sync.Mutex
 	waitErr  error
 	dropped  atomic.Int64
+	longest  atomic.Int64
 }
 
 // New prepares the process and its pipes without starting anything. Start does that: the split
@@ -184,6 +185,13 @@ func (c *Client) Done() <-chan struct{} { return c.done }
 // Dropped counts protocol lines that were not valid JSON or were too large.
 func (c *Client) Dropped() int64 { return c.dropped.Load() }
 
+// ErrPiExited is returned when pi went away before it answered. It is a distinct error because
+// the caller can retry a usage mistake, but a dead pi needs a restart.
+var ErrPiExited = errors.New("pi exited before answering")
+
+// Longest reports the size of the largest record parsed, in bytes.
+func (c *Client) Longest() int64 { return c.longest.Load() }
+
 // Err reports why the child exited, if it has.
 func (c *Client) Err() error {
 	c.errMu.Lock()
@@ -202,20 +210,22 @@ func (c *Client) read(r io.Reader, onRecord func(Record)) {
 		c.pendMu.Unlock()
 	}()
 
-	br := bufio.NewReaderSize(r, 1<<16)
-	oversized := false
+	br := bufio.NewReader(r)
 	for {
-		line, err := br.ReadSlice('\n')
-		full := errors.Is(err, bufio.ErrBufferFull)
-		if full {
-			oversized = true
+		line, tooLong, err := readLine(br)
+		switch {
+		case tooLong:
+			// A record over maxRecord is dropped whole rather than truncated: half a JSON
+			// object is worse than none, and the stream is re-synchronised at the newline.
 			c.dropped.Add(1)
-		}
-		if len(line) > 0 && !oversized {
+		case len(line) > 0:
 			b := trimLF(line)
-			if len(b) > 0 && len(b) <= maxRecord {
+			if len(b) > 0 {
 				var rec Record
 				if json.Unmarshal(b, &rec) == nil {
+					if n := int64(len(b)); n > c.longest.Load() {
+						c.longest.Store(n)
+					}
 					if id := rec.Str("id"); id != "" && rec.Str("type") == "response" {
 						c.pendMu.Lock()
 						if ch, ok := c.pending[id]; ok {
@@ -233,12 +243,32 @@ func (c *Client) read(r io.Reader, onRecord func(Record)) {
 				}
 			}
 		}
-		if err != nil && !full {
+		if err != nil {
 			return
 		}
-		if !full {
-			oversized = false
+	}
+}
+
+// readLine returns the next newline-terminated record, however long it is: the reader's buffer
+// is a buffer, not a limit. tooLong reports a record over maxRecord, whose tail is consumed and
+// discarded so the next record still lines up.
+func readLine(br *bufio.Reader) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, rerr := br.ReadSlice('\n')
+		if !tooLong {
+			line = append(line, chunk...)
+			if len(line) > maxRecord {
+				tooLong = true
+				line = nil
+			}
 		}
+		if rerr == nil {
+			return line, tooLong, nil
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			continue
+		}
+		return line, tooLong, rerr
 	}
 }
 
@@ -296,7 +326,7 @@ func (c *Client) Call(ctx context.Context, rec Record, timeout time.Duration) (R
 	select {
 	case resp, ok := <-ch:
 		if !ok {
-			return nil, errors.New("pi exited before answering")
+			return nil, ErrPiExited
 		}
 		if !resp.Bool("success") {
 			msg := resp.Str("error")
@@ -323,6 +353,21 @@ func (c *Client) forget(id string) {
 
 // Close shuts pi down the orderly way: close stdin, then give it time, then kill the whole
 // process tree (a wrapper like pi.cmd can otherwise leave node and its shells running).
+// KillProcessGroup kills whatever is left in pi's process group. Called after pi has exited on
+// its own: its children (a test runner, a build) are in the group and would otherwise keep
+// running with nothing supervising them.
+func (c *Client) KillProcessGroup() {
+	if c.cmd.Process == nil {
+		return
+	}
+	// Only if something is still in the group: killing a group id that has been reused for a
+	// stranger's process would be the worst kind of cleanup.
+	if !processGroupAlive(c.cmd.Process.Pid) {
+		return
+	}
+	killTree(c.cmd)
+}
+
 func (c *Client) Close(grace time.Duration) error {
 	_ = c.stdin.Close()
 	select {

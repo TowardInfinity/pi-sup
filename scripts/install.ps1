@@ -15,7 +15,7 @@
     Override the asset suffix, e.g. windows-amd64 (default: detected).
 
 .PARAMETER InstallDir
-    Where pi-sup.exe goes (default: %LOCALAPPDATA%\Microsoft\WindowsApps).
+    Where pi-sup.exe goes (default: %LOCALAPPDATA%\Programs\pi-sup).
 
 .PARAMETER Version
     Release tag (default: $env:PI_SUP_VERSION, else the newest v* release).
@@ -42,7 +42,7 @@ if (-not $Target) {
     $Target = "windows-$arch"
 }
 if (-not $InstallDir) {
-    $InstallDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps' }
+    $InstallDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\pi-sup' }
                   else { Join-Path $HOME '.local\bin' }
 }
 

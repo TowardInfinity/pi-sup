@@ -8,7 +8,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -228,6 +227,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	go func() {
 		<-client.Done()
+		// pi's own exit status is the single most useful line in the log when a run stops
+		// for no visible reason; before this it was collected and thrown away.
+		if err := client.Err(); err != nil {
+			d.shutdown("pi exited: " + err.Error())
+			return
+		}
 		d.shutdown("pi exited")
 	}()
 	return nil
@@ -246,6 +251,9 @@ func (d *Daemon) Stop(reason string) {
 	d.closePort(reason)
 	if c := d.rpcClient(); c != nil {
 		_ = c.Close(15 * time.Second)
+		// pi is gone, but the processes it started are in its process group and would
+		// otherwise outlive it, unsupervised.
+		c.KillProcessGroup()
 	}
 	d.finish()
 }
@@ -675,12 +683,61 @@ func dialogText(dg Dialog) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-// denyShaped reports whether an option reads as a refusal. Erring toward "yes, that is a denial"
-// is the safe direction: it can only ever block an allow.
-func denyShaped(opt string) bool {
-	lo := strings.ToLower(strings.TrimSpace(opt))
-	for _, w := range []string{"deny", "decline", "reject", "refuse", "cancel", "stop", "block", "no"} {
-		if strings.Contains(lo, w) {
+// wordSet splits an option into lowercase words. Substring matching is what made "Allow now"
+// look like a refusal because the letters "no" appear inside it; words cannot be fooled that way.
+func wordSet(s string) map[string]bool {
+	set := make(map[string]bool, 8)
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		set[w] = true
+	}
+	return set
+}
+
+// refusalWords are the words an option may use to say no. They match whole words only.
+var refusalWords = []string{"deny", "denied", "decline", "reject", "refuse", "refused", "block",
+	"cancel", "stop", "no", "never", "abort", "quit", "skip", "nope", "dismiss"}
+
+// refusalRank orders refusals strongest first when an answer has to pick one of several.
+var refusalRank = []string{"deny", "denied", "decline", "reject", "refuse", "block", "stop",
+	"cancel", "no", "never", "abort", "quit", "skip", "nope", "dismiss"}
+
+// elevatedHints mark an option that grants more, or grants it knowingly. A bare "once" or
+// "session" alias will not pick one of these: they need the exact text or an index.
+var elevatedHints = []string{"anyway", "not recommended", "i understand", "i know", "risk",
+	"unblock", "bypass", "disable", "ignore", "force", "dangerous", "unsafe"}
+
+// refusalShaped reports whether an option reads as a refusal.
+func refusalShaped(opt string) bool {
+	w := wordSet(opt)
+	for _, rw := range refusalWords {
+		if w[rw] {
+			return true
+		}
+	}
+	lo := " " + strings.ToLower(strings.Join(strings.Fields(opt), " ")) + " "
+	for _, ph := range []string{"not now", "not allowed", "no thanks"} {
+		if strings.Contains(lo, ph) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionScoped reports whether an allow option grants more than one action.
+func sessionScoped(opt string) bool {
+	w := wordSet(opt)
+	lo := strings.ToLower(opt)
+	return w["session"] || w["always"] || w["again"] || w["rest"] ||
+		strings.Contains(lo, "for session") || strings.Contains(lo, "from now on")
+}
+
+// elevated reports whether an allow option needs an explicit choice.
+func elevated(opt string) bool {
+	lo := strings.ToLower(opt)
+	for _, h := range elevatedHints {
+		if strings.Contains(lo, h) {
 			return true
 		}
 	}
@@ -732,7 +789,7 @@ func buildAnswer(dg Dialog, opts AnswerOpts) (map[string]any, string, error) {
 		return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
 	}
 	if matched != "" || unreadable {
-		if !denyShaped(opt) {
+		if !refusalShaped(opt) {
 			reason := "the dialog has no readable text"
 			if matched != "" {
 				reason = "the dialog matches the denylist (" + matched + ")"
@@ -755,9 +812,14 @@ func resolveYesNo(choice string) (bool, error) {
 
 // resolveOption maps a choice onto one option.
 //
-// Order matters: exact match first, then the longest matching phrase, and a tie is an error
-// rather than a guess. Matching "once" loosely used to be able to select "Allow for session"
-// when that option came first — a larger grant than the caller asked for.
+// The rules exist to make one promise true: a refusal alias can never select an allow, and an
+// allow alias can never select a larger grant than the caller asked for.
+//
+//   - exact text and #index are taken as given (the caller named them);
+//   - "deny" and friends may only pick an option that reads as a refusal, strongest first;
+//   - "once" may only pick a single-use allow, and errors rather than fall through to a
+//     session-scoped one;
+//   - "session" prefers a session-scoped allow, and never picks a knowingly-risky one.
 func resolveOption(options []string, choice string) (string, error) {
 	c := strings.TrimSpace(choice)
 	if c == "" {
@@ -780,36 +842,146 @@ func resolveOption(options []string, choice string) (string, error) {
 		}
 	}
 
-	var phrases []string
 	switch low {
-	case "once", "allow", "y", "yes":
-		phrases = []string{"allow once", "once", "allow"}
-	case "session", "a":
-		phrases = []string{"allow for session", "for session", "session"}
-	case "deny", "n", "no":
-		// any refusal-shaped option counts: options are not standardised
-		phrases = []string{"deny", "decline", "reject", "refuse", "block", "no"}
+	case "deny", "n", "no", "decline", "reject", "refuse", "block", "cancel", "abort", "quit":
+		return pickRefusal(options)
 	case "stop", "s":
-		phrases = []string{"decline and stop", "stop"}
-	default:
-		phrases = []string{low}
+		// Prefer an option that actually stops the agent; fall back to any refusal.
+		if opt, ok := pickWord(options, "stop"); ok {
+			return opt, nil
+		}
+		if opt, err := pickRefusal(options); err == nil {
+			return opt, nil
+		}
+		return "", fmt.Errorf("no option reads as a stop or refusal (options: %s) — use --cancel",
+			strings.Join(options, " | "))
+	case "once", "allow", "y", "yes", "approve", "ok", "okay":
+		return pickAllow(options, false, c)
+	case "session", "always", "a":
+		return pickAllow(options, true, c)
 	}
-	for _, phrase := range phrases {
+
+	// Otherwise treat the choice as a fragment of one option's text: unique, or ambiguous.
+	var hits []string
+	for _, o := range options {
+		if strings.Contains(strings.ToLower(o), low) {
+			hits = append(hits, o)
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return "", fmt.Errorf("no option matches %q (options: %s)", choice, strings.Join(options, " | "))
+	default:
+		return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
+			choice, strings.Join(hits, " | "))
+	}
+}
+
+// pickWord returns the only refusal-shaped option that contains w, if there is exactly one.
+func pickWord(options []string, w string) (string, bool) {
+	var hits []string
+	for _, o := range options {
+		if refusalShaped(o) && wordSet(o)[w] {
+			hits = append(hits, o)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0], true
+	}
+	return "", false
+}
+
+// pickRefusal returns an option that reads as a refusal. It never returns an allow.
+func pickRefusal(options []string) (string, error) {
+	var pool []string
+	for _, o := range options {
+		if refusalShaped(o) {
+			pool = append(pool, o)
+		}
+	}
+	if len(pool) == 0 {
+		return "", fmt.Errorf("no option reads as a refusal (options: %s) — use --cancel to dismiss the dialog",
+			strings.Join(options, " | "))
+	}
+	if len(pool) == 1 {
+		return pool[0], nil
+	}
+	for _, rw := range refusalRank {
 		var hits []string
-		for _, o := range options {
-			if strings.Contains(strings.ToLower(o), phrase) {
+		for _, o := range pool {
+			if wordSet(o)[rw] {
 				hits = append(hits, o)
 			}
 		}
 		if len(hits) == 1 {
 			return hits[0], nil
 		}
-		if len(hits) > 1 {
+	}
+	return "", fmt.Errorf("several options read as a refusal (%s) — pass the index (#0, #1, …) or the exact option",
+		strings.Join(pool, " | "))
+}
+
+// pickAllow returns an allow option. Without session, only a single-use option is acceptable:
+// silently escalating "once" to "for session" is the mistake this function exists to prevent.
+func pickAllow(options []string, session bool, choice string) (string, error) {
+	var allow []string
+	for _, o := range options {
+		if refusalShaped(o) || elevated(o) {
+			continue
+		}
+		allow = append(allow, o)
+	}
+	if len(allow) == 0 {
+		return "", fmt.Errorf("no option reads as an allow (options: %s) — use --cancel",
+			strings.Join(options, " | "))
+	}
+
+	if session {
+		var scoped []string
+		for _, o := range allow {
+			if sessionScoped(o) {
+				scoped = append(scoped, o)
+			}
+		}
+		switch len(scoped) {
+		case 1:
+			return scoped[0], nil
+		case 0:
+			if len(allow) == 1 {
+				return allow[0], nil
+			}
 			return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
-				choice, strings.Join(hits, " | "))
+				choice, strings.Join(allow, " | "))
+		default:
+			return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
+				choice, strings.Join(scoped, " | "))
 		}
 	}
-	return "", fmt.Errorf("no option matches %q (options: %s)", choice, strings.Join(options, " | "))
+
+	var single []string
+	for _, o := range allow {
+		if !sessionScoped(o) {
+			single = append(single, o)
+		}
+	}
+	switch len(single) {
+	case 1:
+		return single[0], nil
+	case 0:
+		var scoped []string
+		for _, o := range allow {
+			if sessionScoped(o) {
+				scoped = append(scoped, o)
+			}
+		}
+		return "", fmt.Errorf("the only allow here is session-scoped (%s) — pass its index or exact text if you mean it, otherwise --cancel",
+			strings.Join(scoped, " | "))
+	default:
+		return "", fmt.Errorf("%q is ambiguous between %s — pass the index (#0, #1, …) or the exact option",
+			choice, strings.Join(single, " | "))
+	}
 }
 
 // Wait blocks until the condition holds, a dialog opens, or the timeout expires.
@@ -936,10 +1108,4 @@ func (d *Daemon) LastAssistantText() string {
 		}
 	}
 	return ""
-}
-
-// MarshalStatus is the JSON the CLI prints.
-func MarshalStatus(st Status) json.RawMessage {
-	b, _ := json.Marshal(st)
-	return b
 }

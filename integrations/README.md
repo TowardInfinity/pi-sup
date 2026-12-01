@@ -1,44 +1,43 @@
 # Agent integrations
 
-pi-sup is a CLI with JSON output and honest exit codes, so any agent that can run a shell command
-can drive it. This directory carries the wiring for the common ones — the policy is the same
-everywhere, only the packaging differs.
+pi-sup is a CLI with JSON output and exit codes you can branch on, so any agent that can run a
+shell command can drive it. This directory carries the wiring for the common ones. The policy is
+the same everywhere; only the packaging differs.
 
-| Agent | What to install | Where |
-|---|---|---|
-| Claude Code | skill `pi-supervisor` + the `/pi` command | `integrations/claude-code/install.sh` copies into `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` |
-| Codex | the `AGENTS.md` block | append `integrations/AGENTS.md` to the repo's `AGENTS.md`, or to `~/.codex/AGENTS.md` for all repos |
-| opencode | the same `AGENTS.md` block | append to `AGENTS.md` in the repo pi-sup supervises |
-| plain shell | nothing | call `pi-sup` directly; everything is JSON |
+- **Claude Code:** a `pi-supervisor` skill plus a `/pi` command. `integrations/claude-code/install.sh`
+  copies both into `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`.
+- **Codex and opencode:** `integrations/supervisor-rules.md`, added to the *supervisor's* own
+  instruction file: `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`.
+- **Anything else:** call `pi-sup` directly. The whole contract is `status` (its `pending_dialogs`)
+  and `answer`.
 
 ```sh
 # Claude Code
 ./integrations/claude-code/install.sh
 # then, inside Claude Code:  /pi
 
-# Codex / opencode
-cat integrations/AGENTS.md >> ~/code/your-project/AGENTS.md
+# Codex / opencode: the supervisor's global file, never the worker's repo.
+# The block sits between BEGIN/END markers; add it once, and to upgrade, replace that span.
+grep -q 'BEGIN pi-sup supervisor rules' ~/.codex/AGENTS.md 2>/dev/null ||
+  cat integrations/supervisor-rules.md >> ~/.codex/AGENTS.md
 ```
 
-The agent that supervises needs only three things: read `status`, read `dialogs`, answer by id.
-Everything else in the CLI is convenience.
+> **Not in the supervised repo.** `AGENTS.md` in pi's own repo is read by pi. Instructions that tell
+> an agent when to answer permission dialogs must not sit where the worker whose dialogs they
+> govern reads them.
 
-## The policy both integrations encode
+## The policy the shipped integrations encode
 
 - **Deny by default.** Allow only builds, tests, linters, the project's own installs, downloads into
-  pi's own directories, deletes of pi's own scratch dirs, and what `AGENTS.md` permits.
-- **Never** allow system/security settings, `sudo`/`su`, ssh to servers it was told not to touch,
-  keys or `.env` files, force-push or history rewrites, deletes outside its dirs, publishing,
-  global installs without a stated reason.
+  pi's own directories, deletes of pi's own scratch dirs, and what the repo's rules permit.
+- **Never** allow system or security settings, `sudo`/`su`, ssh to servers it was told not to touch,
+  keys or `.env` files, force-push or history rewrites, deletes outside its dirs, publishing, global
+  installs without a stated reason, or an edit to `AGENTS.md`.
 - **Unsure → deny and ask the owner.** A blocked worker is cheaper than a wrong approve.
 - **Review commits, not summaries.** pi's own report ends with a "NOT verified" list; those items
   are the supervisor's to check.
 - **`pi-sup` enforces the floor**, not the supervisor: it refuses an allow on a denylisted or
-  unreadable dialog (exit `4`). An agent must not try to route around that.
-
-## Verified
-
-The Claude Code integration was installed into a scratch `CLAUDE_CONFIG_DIR` and driven end to end
-against a fake pi: `status` → `dialogs` → `answer <id> deny` → `wait` → `stop`. The Codex block was
-driven the same way by `codex exec` (see the changelog). Neither agent was asked to allow a
-denylisted command in those runs; the refusal path is covered by the test suite instead.
+  unreadable dialog (exit `4`), and its aliases cannot turn a deny into an allow. An agent must not
+  try to route around that.
+- **The gate is the human's.** pi runs as the same user, so a worker determined to bypass its
+  supervisor can try; the denylist catches `pi-sup` in a command, which is a guard, not a boundary.

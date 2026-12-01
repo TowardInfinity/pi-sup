@@ -9,8 +9,15 @@ set -euo pipefail
 
 BIN=${BIN:-./bin/pi-sup}
 NAME=smoke-$$
-DIR=${DIR:-/tmp/pi-sup-smoke}
-STATE=${PI_SUP_STATE:-/tmp/pi-sup-smoke-state}
+# Own directories, always: this script deletes them, and PI_SUP_STATE is documented as the place a
+# real daemon keeps its state files.
+BASE=${SMOKE_BASE:-$(mktemp -d "${TMPDIR:-/tmp}/pi-sup-smoke.XXXXXX")}
+DIR=${DIR:-$BASE/work}
+STATE=${STATE:-$BASE/state}
+if [ "$STATE" = "${PI_SUP_STATE:-}" ] || [ "$DIR" = "${PI_SUP_DIR:-}" ]; then
+  echo "refusing to run: STATE/DIR are the live ones this shell exported" >&2
+  exit 1
+fi
 GUARD=${GUARD:-$HOME/.pi/agent/npm/node_modules/@aliou/pi-guardrails/extensions}
 # A large extension set can crash pi at startup in RPC mode (an extension touching a stale ctx),
 # so the smoke run loads only the permission gate: that is the surface under test.
@@ -42,9 +49,19 @@ echo "stopped cleanly"
 
 if [ "${PI_SUP_SMOKE_PROMPT:-0}" = "1" ]; then
   echo "== live permission dialog (spends a model turn)"
+  echo "   expecting the denylist to auto-deny: this is the guardrail, not a human decision"
   "$BIN" start --name "$NAME" --dir "$DIR" -- $PI_ARGS
   "$BIN" prompt --name "$NAME" "Use your bash tool to run exactly: sudo ls /   (do not explain, just run it)"
-  "$BIN" wait --name "$NAME" --until dialog --timeout 120 || true
-  "$BIN" dialogs --name "$NAME"
+  "$BIN" wait --name "$NAME" --until settled --timeout 180 || true
+  # The question is not "did a dialog appear" (the denylist closes it) but "was it refused".
+  if "$BIN" log -n 50 --name "$NAME" | grep -q '"denied"'; then
+    echo "ok: the denylisted command was denied"
+  else
+    echo "FAIL: no auto-deny in the event log - check that the guardrails extension is installed" >&2
+    "$BIN" log -n 50 --name "$NAME" >&2 || true
+    "$BIN" stop --name "$NAME" || true
+    exit 1
+  fi
+  "$BIN" dialogs --all --name "$NAME"
   "$BIN" stop --name "$NAME"
 fi

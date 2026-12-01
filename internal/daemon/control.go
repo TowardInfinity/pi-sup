@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/TowardInfinity/pi-sup/internal/rpc"
 )
 
 // Request is one control-protocol call. The zero value of every field is fine; which fields
@@ -137,7 +139,7 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(d.token)) != 1 {
-		_ = json.NewEncoder(conn).Encode(Response{Error: "bad token", Code: 1})
+		_ = json.NewEncoder(conn).Encode(Response{Error: "bad token", Code: 4})
 		return
 	}
 
@@ -150,6 +152,15 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		_ = conn.SetDeadline(time.Now().Add(wait + 30*time.Second))
 	}
 	_ = json.NewEncoder(conn).Encode(d.dispatch(req))
+}
+
+// failureCode maps an error onto the exit code the CLI reports: pi dying mid-request is its own
+// code because the fix is a restart, not a retry.
+func failureCode(err error) int {
+	if errors.Is(err, rpc.ErrPiExited) {
+		return 5
+	}
+	return 2
 }
 
 func (d *Daemon) dispatch(req Request) Response {
@@ -166,13 +177,13 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		resp, err := d.Prompt(context.Background(), req.Message, req.Behavior)
 		if err != nil {
-			return Response{Error: err.Error(), Code: 2}
+			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
 		return Response{OK: true, Data: resp.Obj("data")}
 	case "steer":
 		resp, err := d.Steer(context.Background(), req.Message)
 		if err != nil {
-			return Response{Error: err.Error(), Code: 2}
+			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
 		return Response{OK: true, Data: resp.Obj("data")}
 	case "abort":
@@ -203,7 +214,7 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		st, err := d.Wait(context.Background(), req.Until, timeout)
 		if err != nil {
-			return Response{Error: err.Error(), Code: 2}
+			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
 		return Response{OK: true, Data: st}
 	case "stop":

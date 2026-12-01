@@ -101,7 +101,9 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 		fmt.Println("this is not json")
 		fmt.Println("{also not json")
 	case strings.HasPrefix(msg, "oversized:"):
-		fmt.Println(strings.Repeat("x", 200000))
+		// A valid record far larger than any reader buffer: a permission dialog carrying a
+		// long command looks like this, and it must not be dropped.
+		fmt.Printf("{\"type\":\"note\",\"pad\":\"%s\"}\n", strings.Repeat("x", 200000))
 	case strings.HasPrefix(msg, "final:"):
 		// answer, then exit immediately: the client must still see the last records
 		defer os.Exit(0)

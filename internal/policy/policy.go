@@ -17,13 +17,23 @@ import (
 var patterns = []string{
 	// --- platform neutral ---
 	`(^|[^A-Za-z0-9_])(sudo|su|doas)([^A-Za-z0-9_]|$)`,
+	`(curl|wget)[^|]*\|[ \t]*(env[ \t]+)?(/[^ \t|]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_]|$)`,
 	`(curl|wget)[^|]*\|[ \t]*((ba|z|da)?sh|python[0-9.]*|perl|node|ruby)([^A-Za-z0-9_]|$)`,
 	`<\([ \t]*(curl|wget)`,
-	`rm[ \t].*(-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)([ \t].*)?[ \t]("?(/|~|\$HOME)"?([ \t/]|$)|\*|[^ \t]*\.\.)`,
+	`rm[ \t][^\n]*(-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)[^\n]*[ \t]("?(/|~|\$HOME)"?([ \t/*]|$)|[^ \t]*\.\.)`,
+	`rm[ \t][^\n]*[ \t]("?(/|~|\$HOME)"?([ \t/*]|$))[^\n]*(-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)`,
 	`chmod[ \t].*(777|-[A-Za-z]*R.*[ \t](/|~)([ \t/]|$))`,
-	`\.env([^A-Za-z0-9_]|$)`,
+	// A path to .env, not a variable read such as process.env.X (the char before the dot
+	// must not be a word character).
+	`(^|[^A-Za-z0-9_])\.env([^A-Za-z0-9_]|$)`,
+	`dd[ \t][^\n]*of=/dev/`,
+	`mkfs([.][a-z0-9]+)?[ \t]`,
+	`find[ \t][^\n]*-delete`,
+	`shred[ \t][^\n]*/dev/`,
 	`\.ssh/|id_(rsa|ed25519)|keystore|\.aws/|\.netrc|credentials`,
 	`push([ \t].*)?[ \t](-f|--force|\+[^ \t])`,
+	// pi must not answer its own dialogs: the supervisor is the one that decides.
+	`(^|[^A-Za-z0-9_-])pi-sup([^A-Za-z0-9_-]|$)`,
 	`reset[ \t]+--hard|clean[ \t]+-[A-Za-z]*f`,
 	`(npm|pnpm|yarn|cargo|gem|twine)[ \t]+publish|twine[ \t]+upload`,
 

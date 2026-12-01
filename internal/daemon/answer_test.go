@@ -82,16 +82,79 @@ func TestResolveOptionSpecificity(t *testing.T) {
 	}
 }
 
-func TestDenyShaped(t *testing.T) {
-	for _, s := range []string{"Deny", "Decline and stop", "No", "Block", "Reject"} {
-		if !denyShaped(s) {
+func TestRefusalShaped(t *testing.T) {
+	for _, s := range []string{"Deny", "Decline and stop", "No", "Block", "Reject", "No thanks", "Skip"} {
+		if !refusalShaped(s) {
 			t.Errorf("%q should read as a refusal", s)
 		}
 	}
-	for _, s := range []string{"Allow once", "Yes", "Run it", "Approve"} {
-		if denyShaped(s) {
-			t.Errorf("%q should not read as a refusal", s)
+	// Every one of these contains the letters "no" or "block" somewhere and was once
+	// mistaken for a refusal, which is how `deny` could select an allow.
+	for _, s := range []string{"Allow once", "Allow now", "Yes", "Run it", "Approve", "Notebook",
+		"Don't ask again", "Allow for session"} {
+		if refusalShaped(s) {
+			t.Errorf("%q must not read as a refusal", s)
 		}
+	}
+}
+
+// A refusal alias must never return an allow, whatever the dialog's wording.
+func TestDenyNeverSelectsAnAllow(t *testing.T) {
+	cases := [][]string{
+		{"Allow now", "Skip"},
+		{"Allow now"},
+		{"Yes", "Run it", "No thanks"},
+		{"Allow once", "Allow for session", "Decline"},
+		{"Yes, and don't ask again", "Deny"},
+	}
+	for _, opts := range cases {
+		got, err := resolveOption(opts, "deny")
+		if err != nil {
+			continue // no refusal available: an error is the correct outcome
+		}
+		if !refusalShaped(got) {
+			t.Fatalf("deny on %v selected %q, which is not a refusal", opts, got)
+		}
+	}
+	if _, err := resolveOption([]string{"Allow now"}, "deny"); err == nil {
+		t.Fatal("deny with no refusal option must error, not pick an allow")
+	}
+}
+
+// "once" must never escalate to a session-scoped grant.
+func TestOnceNeverEscalates(t *testing.T) {
+	if _, err := resolveOption([]string{"Allow for session", "Deny"}, "once"); err == nil {
+		t.Fatal("once must error when the only allow is session-scoped")
+	}
+	if got, err := resolveOption([]string{"Allow once", "Allow for session", "Deny"}, "once"); err != nil || got != "Allow once" {
+		t.Fatalf("once -> %q (%v)", got, err)
+	}
+	if got, err := resolveOption([]string{"Allow for session", "Deny"}, "session"); err != nil || got != "Allow for session" {
+		t.Fatalf("session -> %q (%v)", got, err)
+	}
+	// A knowingly-risky option is not chosen by an alias.
+	if _, err := resolveOption([]string{"Run anyway (not recommended)", "Deny"}, "once"); err == nil {
+		t.Fatal("an elevated option must not be chosen by a bare once")
+	}
+	if got, err := resolveOption([]string{"Run anyway (not recommended)", "Deny"}, "#0"); err != nil || got != "Run anyway (not recommended)" {
+		t.Fatalf("an explicit index must still work: %q (%v)", got, err)
+	}
+}
+
+// On a denylisted dialog the only accepted answer is a refusal-shaped option.
+func TestDenyPathOnDenylistedDialog(t *testing.T) {
+	dg := Dialog{ID: "d9", Method: "select",
+		Title:   "Dangerous command: sudo rm -rf /",
+		Options: []string{"Allow now", "Run anyway (not recommended)", "Skip"}}
+	payload, answered, err := buildAnswer(dg, AnswerOpts{Choice: "deny"})
+	if err != nil {
+		t.Fatalf("deny must work here: %v", err)
+	}
+	if answered != "Skip" || payload["value"] != "Skip" {
+		t.Fatalf("deny on a denylisted dialog answered %q", answered)
+	}
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "once"}); err == nil {
+		t.Fatal("once on a denylisted dialog must be refused")
 	}
 }
 

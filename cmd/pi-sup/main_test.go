@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestParseArgsFlagsAnywhere(t *testing.T) {
 	pos, f, err := parseArgs([]string{"do the thing", "--behavior", "followUp", "--name", "other"}, []string{"behavior", "name"}, nil)
@@ -42,5 +45,34 @@ func TestParseArgsDoubleDash(t *testing.T) {
 	}
 	if len(pos) != 1 || pos[0] != "--looks-like-a-flag" {
 		t.Fatalf("positionals = %v", pos)
+	}
+}
+
+// Each command must reach its own parser. `dialogs` used to go to the generic caller, which
+// rejected --all; `stop` never waited for the daemon. Both surfaced only when the binary was run.
+func TestDispatchReachesEachCommand(t *testing.T) {
+	t.Setenv("PI_SUP_STATE", t.TempDir())
+	for _, tc := range []struct {
+		cmd  string
+		args []string
+	}{
+		{"dialogs", []string{"--all"}},
+		{"stop", []string{"--timeout", "1"}},
+	} {
+		err := run(tc.cmd, tc.args)
+		var ce *cliError
+		// Reaching the command's own parser and then failing to find a daemon is the pass:
+		// the generic caller would have rejected the flag with exitUsage instead.
+		if !errors.As(err, &ce) || ce.code != exitNoDaemon {
+			t.Fatalf("%s %v: got %v, want exit %d", tc.cmd, tc.args, err, exitNoDaemon)
+		}
+	}
+}
+
+func TestDispatchUnknownCommand(t *testing.T) {
+	err := run("nope", nil)
+	var ce *cliError
+	if !errors.As(err, &ce) || ce.code != exitUsage {
+		t.Fatalf("unknown command: got %v, want exit %d", err, exitUsage)
 	}
 }

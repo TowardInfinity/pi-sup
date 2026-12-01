@@ -22,3 +22,6 @@ func killTree(cmd *exec.Cmd) {
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	_ = cmd.Process.Kill()
 }
+
+// processGroupAlive reports whether anything is left in pi's process group.
+func processGroupAlive(pid int) bool { return syscall.Kill(-pid, 0) == nil }

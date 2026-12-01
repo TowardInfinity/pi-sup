@@ -72,47 +72,7 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(exitUsage)
 	}
-	cmd := os.Args[1]
-	args := os.Args[2:]
-
-	var err error
-	switch cmd {
-	case "start":
-		err = cmdStart(args)
-	case "serve":
-		err = cmdServe(args)
-	case "status":
-		err = cmdCall(args, daemon.Request{Cmd: "status"}, 0)
-	case "dialogs":
-		err = cmdCall(args, daemon.Request{Cmd: "dialogs"}, 0)
-	case "abort":
-		err = cmdCall(args, daemon.Request{Cmd: "abort"}, 60*time.Second)
-	case "stop":
-		err = cmdCall(args, daemon.Request{Cmd: "stop"}, 30*time.Second)
-	case "log":
-		err = cmdLog(args)
-	case "last":
-		err = cmdLast(args)
-	case "wait":
-		err = cmdWait(args)
-	case "prompt", "send":
-		err = cmdPrompt(args)
-	case "steer":
-		err = cmdSteer(args)
-	case "answer":
-		err = cmdAnswer(args)
-	case "version", "-v", "--version":
-		fmt.Println(version)
-		return
-	case "help", "-h", "--help":
-		fmt.Print(usage)
-		return
-	default:
-		fmt.Fprintf(os.Stderr, "pi-sup: unknown command %q\n\n%s", cmd, usage)
-		os.Exit(exitUsage)
-	}
-
-	if err != nil {
+	if err := run(os.Args[1], os.Args[2:]); err != nil {
 		var ce *cliError
 		if errors.As(err, &ce) {
 			fmt.Fprintf(os.Stderr, "pi-sup: %s\n", ce.msg)
@@ -121,6 +81,45 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pi-sup: %v\n", err)
 		os.Exit(exitUsage)
 	}
+}
+
+// run is the dispatch table on its own so a test can prove which parser each command reaches.
+// Every command here must be routed to its own function: sending `dialogs` to the generic caller
+// silently dropped `--all`, and `stop` returned before the daemon was gone.
+func run(cmd string, args []string) error {
+	switch cmd {
+	case "start":
+		return cmdStart(args)
+	case "serve":
+		return cmdServe(args)
+	case "status":
+		return cmdCall(args, daemon.Request{Cmd: "status"}, 0)
+	case "dialogs":
+		return cmdDialogs(args)
+	case "abort":
+		return cmdCall(args, daemon.Request{Cmd: "abort"}, 60*time.Second)
+	case "stop":
+		return cmdStop(args)
+	case "log":
+		return cmdLog(args)
+	case "last":
+		return cmdLast(args)
+	case "wait":
+		return cmdWait(args)
+	case "prompt", "send":
+		return cmdPrompt(args)
+	case "steer":
+		return cmdSteer(args)
+	case "answer":
+		return cmdAnswer(args)
+	case "version", "-v", "--version":
+		fmt.Println(version)
+		return nil
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	}
+	return fail(exitUsage, "unknown command %q\n\n%s", cmd, usage)
 }
 
 type cliError struct {
@@ -172,20 +171,32 @@ func cmdStart(args []string) error {
 	if cfg.Dir == "" {
 		cfg.Dir, _ = os.Getwd()
 	}
+	// An absolute path: the daemon both chdirs to it and passes it to pi, so a relative one
+	// used to become DIR/DIR and fail.
+	if abs, aerr := filepath.Abs(cfg.Dir); aerr == nil {
+		cfg.Dir = abs
+	}
+	if st, serr := os.Stat(cfg.Dir); serr != nil || !st.IsDir() {
+		return fail(exitUsage, "no such directory: %s", cfg.Dir)
+	}
 	// Refuse to start twice for the same name.
-	if _, err := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 2*time.Second); err == nil {
-		return fail(exitNothing, "a daemon named %q is already running", cfg.Name)
+	if resp, cerr := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 2*time.Second); cerr == nil {
+		if resp.OK {
+			return fail(exitNothing, "a daemon named %q is already running", cfg.Name)
+		}
+		return fail(exitUsage, "something else is listening on the recorded port for %q (%s); remove %s and retry",
+			cfg.Name, resp.Error, filepath.Join(cfg.StateDir, cfg.Name+".state.json"))
 	}
 
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
 	}
 	logPath := filepath.Join(cfg.StateDir, cfg.Name+".daemon.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -212,18 +223,28 @@ func cmdStart(args []string) error {
 		return fmt.Errorf("spawn daemon: %w", err)
 	}
 	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
+
+	// Keep the handle so an early death is noticed instead of polled for 90 seconds, and so a
+	// failed start can clean up after itself.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 
 	// Ready means pi answered get_state, not merely that the control port is listening:
 	// a big extension set can take seconds to compile before pi says anything.
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case werr := <-exited:
+			return fail(exitNoDaemon, "the daemon exited immediately (%v); %s", werr, logTail(logPath, 8))
+		default:
+		}
 		resp, err := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 3*time.Second)
 		var st daemon.Status
 		if raw, mErr := json.Marshal(resp.Data); mErr == nil {
 			_ = json.Unmarshal(raw, &st)
 		}
 		if err == nil && resp.OK && st.Ready {
+			_ = cmd.Process.Release()
 			return printJSON(map[string]any{
 				"started": true,
 				"name":    cfg.Name,
@@ -235,7 +256,25 @@ func cmdStart(args []string) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return fail(exitUsage, "daemon did not become ready in 90s; see %s", logPath)
+	// Timed out: do not leave a half-started daemon and a pi nobody supervises.
+	if err := cmd.Process.Kill(); err == nil {
+		<-exited
+	}
+	return fail(exitUsage, "daemon did not become ready in 90s and was killed; %s", logTail(logPath, 8))
+}
+
+// logTail returns the last n lines of a log file for an error message. Best effort: a missing
+// log must not hide the real error.
+func logTail(path string, n int) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return "(no daemon log)"
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return "daemon log:\n  " + strings.Join(lines, "\n  ")
 }
 
 func cmdServe(args []string) error {
@@ -255,6 +294,14 @@ func cmdServe(args []string) error {
 	cfg.StateDir = stateDir()
 	if cfg.Dir == "" {
 		cfg.Dir, _ = os.Getwd()
+	}
+	// An absolute path: the daemon both chdirs to it and passes it to pi, so a relative one
+	// used to become DIR/DIR and fail.
+	if abs, aerr := filepath.Abs(cfg.Dir); aerr == nil {
+		cfg.Dir = abs
+	}
+	if st, serr := os.Stat(cfg.Dir); serr != nil || !st.IsDir() {
+		return fail(exitUsage, "no such directory: %s", cfg.Dir)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -277,6 +324,70 @@ func cmdServe(args []string) error {
 	fmt.Fprintf(os.Stderr, "pi-sup: serving %q (pi in %s)\n", cfg.Name, cfg.Dir)
 	<-d.Done()
 	return nil
+}
+
+// cmdStop asks the daemon to shut down and then waits for it to be gone, so a caller that starts
+// again immediately cannot end up with two pi processes in the same directory.
+func cmdStop(args []string) error {
+	pos, f, err := parseArgs(args, []string{"name", "timeout"}, nil)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	if len(pos) > 0 {
+		return fail(exitUsage, "usage: pi-sup stop [--name NAME] [--timeout SECONDS]  (waits until the daemon is gone)")
+	}
+	wait, err := f.num("timeout", 30)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	name := f.str("name", "pi")
+	resp, err := daemon.Call(stateDir(), name, daemon.Request{Cmd: "stop"}, 10*time.Second)
+	if err != nil {
+		return fail(exitNoDaemon, "%v", err)
+	}
+	if !resp.OK {
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
+	}
+	start := time.Now()
+	deadline := start.Add(time.Duration(wait) * time.Second)
+	for time.Now().Before(deadline) {
+		if _, cerr := daemon.Call(stateDir(), name, daemon.Request{Cmd: "status"}, 2*time.Second); cerr != nil {
+			return printJSON(map[string]any{"stopped": true, "name": name, "waited_seconds": int(time.Since(start).Seconds())})
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fail(exitNothing, "stop was accepted but %q was still answering after %ds — check `pi-sup status` and the daemon log", name, wait)
+}
+
+// cmdDialogs prints the dialogs pi is waiting on. `--all` also prints the history, which is what
+// the daemon holds; the default is the live set, because that is what a supervisor acts on.
+func cmdDialogs(args []string) error {
+	pos, f, err := parseArgs(args, []string{"name"}, []string{"all"})
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	if len(pos) > 0 {
+		return fail(exitUsage, "usage: pi-sup dialogs [--all] [--name NAME]  (--all includes the answered history)")
+	}
+	name := f.str("name", "pi")
+	if f.bools["all"] {
+		return cmdCall([]string{"--name", name}, daemon.Request{Cmd: "dialogs"}, 10*time.Second)
+	}
+	resp, err := daemon.Call(stateDir(), name, daemon.Request{Cmd: "status"}, 10*time.Second)
+	if err != nil {
+		return fail(exitNoDaemon, "%v", err)
+	}
+	if !resp.OK {
+		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
+	}
+	pending := []daemon.Dialog{}
+	if raw, mErr := json.Marshal(resp.Data); mErr == nil {
+		var st daemon.Status
+		if json.Unmarshal(raw, &st) == nil && st.Pending != nil {
+			pending = st.Pending
+		}
+	}
+	return printJSON(pending)
 }
 
 func cmdCall(args []string, req daemon.Request, timeout time.Duration) error {
@@ -417,8 +528,14 @@ func cmdWait(args []string) error {
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
+	until := f.str("until", "settled")
+	switch until {
+	case "settled", "idle", "dialog":
+	default:
+		return fail(exitUsage, "--until must be settled, idle or dialog (got %q)", until)
+	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
-		Cmd: "wait", Until: f.str("until", "settled"), TimeoutMS: timeout * 1000,
+		Cmd: "wait", Until: until, TimeoutMS: timeout * 1000,
 	}, time.Duration(timeout+30)*time.Second)
 	if err != nil {
 		return fail(exitNoDaemon, "%v", err)

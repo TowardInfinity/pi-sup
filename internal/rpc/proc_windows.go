@@ -47,3 +47,6 @@ func itoa(n int) string {
 	}
 	return string(b[i:])
 }
+
+// processGroupAlive: Windows has no cheap group probe; taskkill /T is safe to run regardless.
+func processGroupAlive(pid int) bool { return true }

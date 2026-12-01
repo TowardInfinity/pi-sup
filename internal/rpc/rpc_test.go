@@ -1,11 +1,14 @@
 package rpc
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,21 +99,21 @@ func TestFinalRecordsSurviveExit(t *testing.T) {
 	}
 }
 
-// Garbage and oversized lines are counted and skipped, and the stream keeps working.
+// Garbage lines are counted and skipped, and the stream keeps working.
 func TestMalformedLines(t *testing.T) {
 	c := start(t, buildFakePi(t), nil)
-	for _, msg := range []string{"garbage:1", "oversized:1"} {
+	for _, msg := range []string{"garbage:1"} {
 		if _, err := c.Call(context.Background(), Record{"type": "prompt", "message": msg}, 10*time.Second); err != nil {
 			t.Fatalf("%s: %v", msg, err)
 		}
 	}
 	// The dropped counter is updated by the reader goroutine, which runs after the reply.
 	deadline := time.Now().Add(3 * time.Second)
-	for c.Dropped() < 3 && time.Now().Before(deadline) {
+	for c.Dropped() < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if c.Dropped() < 3 {
-		t.Fatalf("dropped = %d, want at least 3 (2 garbage + 1 oversized)", c.Dropped())
+	if c.Dropped() < 2 {
+		t.Fatalf("dropped = %d, want at least 2 (the garbage command's two lines)", c.Dropped())
 	}
 	if _, err := c.Call(context.Background(), Record{"type": "get_state"}, 10*time.Second); err != nil {
 		t.Fatalf("stream unusable after bad lines: %v", err)
@@ -126,5 +129,45 @@ func TestLateReplyIsDropped(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if _, err := c.Call(context.Background(), Record{"type": "get_state"}, 10*time.Second); err != nil {
 		t.Fatalf("later call broke: %v", err)
+	}
+}
+
+// A record larger than the reader's buffer must still arrive: a long command in a permission
+// dialog used to vanish here, leaving a dialog nobody could answer.
+func TestLongRecordIsDelivered(t *testing.T) {
+	c := start(t, buildFakePi(t), nil)
+	if _, err := c.Call(context.Background(), Record{"type": "prompt", "message": "oversized:1"}, 10*time.Second); err != nil {
+		t.Fatalf("oversized: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for c.Longest() < 200000 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if c.Longest() < 200000 {
+		t.Fatalf("longest record seen = %d bytes, want the 200000-byte line delivered", c.Longest())
+	}
+	if c.Dropped() != 0 {
+		t.Fatalf("dropped = %d, want 0", c.Dropped())
+	}
+}
+
+// Over maxRecord the record is dropped whole, and the next one still parses.
+func TestReadLineResynchronises(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString(strings.Repeat("x", maxRecord+1024))
+	buf.WriteString("\n")
+	buf.WriteString(`{"type":"note"}` + "\n")
+	br := bufio.NewReader(&buf)
+
+	line, tooLong, err := readLine(br)
+	if err != nil || !tooLong || len(line) != 0 {
+		t.Fatalf("first read = (%d bytes, tooLong=%v, %v), want a dropped oversized line", len(line), tooLong, err)
+	}
+	line, tooLong, err = readLine(br)
+	if err != nil || tooLong {
+		t.Fatalf("second read: tooLong=%v err=%v", tooLong, err)
+	}
+	if string(trimLF(line)) != `{"type":"note"}` {
+		t.Fatalf("resync read %q", line)
 	}
 }
