@@ -69,6 +69,7 @@ type Status struct {
 	Name          string    `json:"name"`
 	PID           int       `json:"pid"`
 	Model         string    `json:"model,omitempty"`
+	Thinking      string    `json:"thinking,omitempty"`
 	SessionID     string    `json:"session_id,omitempty"`
 	Ready         bool      `json:"ready"`
 	RunPending    bool      `json:"run_pending"`
@@ -92,6 +93,7 @@ type Daemon struct {
 
 	mu       sync.Mutex
 	model    string
+	thinking string
 	session  string
 	stream   bool
 	queued   int
@@ -260,19 +262,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 				return
 			default:
 			}
-			resp, err := client.Call(ctx, rpc.Record{"type": "get_state"}, 15*time.Second)
+			err := d.refreshState(ctx)
 			if err == nil {
-				if data := resp.Obj("data"); data != nil {
-					d.mu.Lock()
-					if m := data.Obj("model"); m != nil {
-						d.model = m.Str("id")
-					}
-					d.session = data.Str("sessionId")
-					d.ready = true
-					d.mu.Unlock()
-					d.broadcast()
-					return
-				}
+				return
 			}
 			d.logf("get_state retry in %s: %v", backoff, err)
 			select {
@@ -580,6 +572,7 @@ func (d *Daemon) statusLocked() Status {
 	st := Status{
 		Name:          d.cfg.Name,
 		Model:         d.model,
+		Thinking:      d.thinking,
 		SessionID:     d.session,
 		Streaming:     d.stream,
 		Queued:        d.queued,

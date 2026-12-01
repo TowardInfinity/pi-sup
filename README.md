@@ -27,6 +27,11 @@ git clone https://github.com/TowardInfinity/pi-sup && cd pi-sup && make build   
 
 Installers accept `PI_SUP_VERSION=v0.1.1`, `PI_SUP_BIN_DIR=/usr/local/bin`, `PI_SUP_REPO=owner/repo`.
 
+**Setting it up with an agent:** point the agent at
+[`docs/agent-setup.md`](docs/agent-setup.md). It installs pi-sup, installs the supervisor skill,
+takes an inventory of pi's models and extensions, and checks the gate. After install,
+`pi-sup guide` prints the same guide from the binary.
+
 **pi itself is not bundled.** pi-sup spawns it:
 
 ```sh
@@ -60,7 +65,27 @@ pi-sup watch                                       # live log, one line per even
 pi-sup last                                        # the whole final reply
 pi-sup stop
 pi-sup version
+
+pi-sup model    [provider/id]                      # list models, or switch
+pi-sup thinking [level]                            # show levels, or set one
+pi-sup compact  [instructions]                     # summarise pi's context to free it
+pi-sup new                                         # fresh pi session, only while idle
+pi-sup stats                                       # tokens, cost, context use
+
+pi-sup skill install [--dir CLAUDE_DIR] [--force]  # the supervisor skill and /pi for Claude Code
+pi-sup skill print                                 # the same instructions, for other agents
+pi-sup guide                                       # the setup guide
 ```
+
+**Controls.** `model`, `thinking`, `compact`, `new` and `stats` are the only pi commands pi-sup
+forwards besides `prompt`, `steer` and `abort`. There is no raw pass-through: pi's RPC protocol
+also has a `bash` command that would run a shell command without the gate.
+
+- `model` takes `provider/id` or a bare id; a bare id that two providers share is refused with
+  both names.
+- `thinking` checks the level against the levels the current model supports.
+- `new` is refused while pi works or waits on a dialog, and it ends every "Allow for session".
+- To pick them at start instead: `pi-sup start -- --model provider/id --thinking high`.
 
 Flags may appear before or after the message, except on `start`, which takes its own flags first
 (`pi-sup start ~/app --idle-min 5` would pass both words to pi). Every command prints JSON except
@@ -78,7 +103,7 @@ policy or token, `5` pi died mid-request.
 | Answer | Option |
 |---|---|
 | `once`, `allow`, `yes` | Allow once |
-| `session`, `always` | Allow for session (this exact command, until pi restarts) |
+| `session`, `always` | Allow for session (this exact command, for this pi session) |
 | `deny`, `no` | Deny (the model is told and goes on) |
 | `stop` | Deny and stop (the run is aborted) |
 
@@ -123,9 +148,9 @@ worktree if they edit the same repository: pi-sup isolates the supervisors, not 
 The supervisor is an ordinary CLI with JSON output and exit codes, so an agent drives it with shell
 commands. Wiring for the common ones ships here:
 
-- **Claude Code:** a `pi-supervisor` skill plus a `/pi` command:
+- **Claude Code:** a `pi-supervisor` skill plus a `/pi` command, both carried in the binary:
   ```sh
-  ./integrations/claude-code/install.sh     # copies into ${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  pi-sup skill install     # into $CLAUDE_CONFIG_DIR, else ~/.claude; never through a symlink
   ```
   Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and re-arms
   the watcher.

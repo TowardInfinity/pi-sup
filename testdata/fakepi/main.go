@@ -40,6 +40,18 @@ func main() {
 
 	fmt.Fprintln(os.Stderr, "fakepi: ready")
 
+	// What the control commands change. "shared" exists under two providers so the tests can
+	// see an ambiguous bare id refused.
+	model := rec{"provider": "fake", "id": "model", "reasoning": true}
+	models := []any{
+		model,
+		rec{"provider": "fake", "id": "shared", "reasoning": false},
+		rec{"provider": "other", "id": "shared", "reasoning": false},
+		rec{"provider": "router", "id": "vendor/slashed", "reasoning": true},
+	}
+	thinking := "medium"
+	session := 1
+
 	for {
 		line, err := in.ReadBytes('\n')
 		if err != nil {
@@ -55,7 +67,43 @@ func main() {
 		switch typ {
 		case "get_state":
 			send(rec{"id": id, "type": "response", "command": "get_state", "success": true,
-				"data": rec{"model": rec{"id": "fake/model"}, "isStreaming": false, "sessionId": "fake-session"}})
+				"data": rec{"model": model, "thinkingLevel": thinking, "isStreaming": false,
+					"sessionId": fmt.Sprintf("fake-session-%d", session)}})
+		case "get_available_models":
+			send(rec{"id": id, "type": "response", "command": typ, "success": true, "data": rec{"models": models}})
+		case "set_model":
+			ok := false
+			for _, m := range models {
+				if m := m.(rec); m["provider"] == r["provider"] && m["id"] == r["modelId"] {
+					model, ok = m, true
+				}
+			}
+			if !ok {
+				send(rec{"id": id, "type": "response", "command": typ, "success": false, "error": "Model not found"})
+				continue
+			}
+			if model["reasoning"] == false {
+				thinking = "off"
+			}
+			send(rec{"id": id, "type": "response", "command": typ, "success": true, "data": model})
+		case "get_available_thinking_levels":
+			levels := []string{"off"}
+			if model["reasoning"] == true {
+				levels = []string{"off", "minimal", "low", "medium", "high"}
+			}
+			send(rec{"id": id, "type": "response", "command": typ, "success": true, "data": rec{"levels": levels}})
+		case "set_thinking_level":
+			thinking, _ = r["level"].(string)
+			send(rec{"id": id, "type": "response", "command": typ, "success": true})
+		case "new_session":
+			session++
+			send(rec{"id": id, "type": "response", "command": typ, "success": true, "data": rec{"cancelled": false}})
+		case "compact":
+			send(rec{"id": id, "type": "response", "command": typ, "success": true,
+				"data": rec{"summary": "long text", "tokensBefore": 1000, "estimatedTokensAfter": 100}})
+		case "get_session_stats":
+			send(rec{"id": id, "type": "response", "command": typ, "success": true,
+				"data": rec{"sessionId": fmt.Sprintf("fake-session-%d", session), "cost": 0.01}})
 		case "extension_ui_response":
 			rid, _ := r["id"].(string)
 			val, _ := r["value"].(string)

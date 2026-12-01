@@ -56,6 +56,18 @@ func (r Record) Obj(key string) Record {
 	return nil
 }
 
+// Objs returns the objects in an array field, skipping anything else.
+func (r Record) Objs(key string) []Record {
+	raw, _ := r[key].([]any)
+	var out []Record
+	for _, v := range raw {
+		if m, ok := v.(map[string]any); ok {
+			out = append(out, Record(m))
+		}
+	}
+	return out
+}
+
 // Strs returns a []string field, or nil.
 func (r Record) Strs(key string) []string {
 	raw, ok := r[key].([]any)

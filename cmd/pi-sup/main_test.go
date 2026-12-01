@@ -58,6 +58,11 @@ func TestDispatchReachesEachCommand(t *testing.T) {
 	}{
 		{"dialogs", []string{"--all"}},
 		{"stop", []string{"--timeout", "1"}},
+		{"model", []string{"fake/model"}},
+		{"thinking", nil},
+		{"compact", []string{"keep the plan"}},
+		{"new", nil},
+		{"stats", []string{"--name", "x"}},
 	} {
 		err := run(tc.cmd, tc.args)
 		var ce *cliError
@@ -65,6 +70,16 @@ func TestDispatchReachesEachCommand(t *testing.T) {
 		// the generic caller would have rejected the flag with exitUsage instead.
 		if !errors.As(err, &ce) || ce.code != exitNoDaemon {
 			t.Fatalf("%s %v: got %v, want exit %d", tc.cmd, tc.args, err, exitNoDaemon)
+		}
+	}
+}
+
+func TestControlArguments(t *testing.T) {
+	t.Setenv("PI_SUP_STATE", t.TempDir())
+	for _, args := range [][]string{{"model", "a", "b"}, {"new", "x"}, {"stats", "x"}} {
+		var ce *cliError
+		if err := run(args[0], args[1:]); !errors.As(err, &ce) || ce.code != exitUsage {
+			t.Errorf("%v: got %v, want a usage error", args, err)
 		}
 	}
 }

@@ -4,8 +4,8 @@ pi-sup is a CLI with JSON output and exit codes you can branch on, so any agent 
 shell command can drive it. This directory carries the wiring for the common ones. The policy is
 the same everywhere; only the packaging differs.
 
-- **Claude Code:** a `pi-supervisor` skill plus a `/pi` command. `integrations/claude-code/install.sh`
-  copies both into `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`.
+- **Claude Code:** a `pi-supervisor` skill plus a `/pi` command. `pi-sup skill install`
+  writes both into `$CLAUDE_CONFIG_DIR`, else `~/.claude`, from the copy inside the binary.
 - **Codex and opencode:** `integrations/supervisor-rules.md`, added to the *supervisor's* own
   instruction file: `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`.
 - **Anything else:** call `pi-sup` directly. The whole contract is `status` (its `pending_dialogs`)
@@ -13,7 +13,7 @@ the same everywhere; only the packaging differs.
 
 ```sh
 # Claude Code
-./integrations/claude-code/install.sh
+pi-sup skill install
 # then, inside Claude Code:  /pi
 
 # Codex / opencode: the supervisor's global file, never the worker's repo.
@@ -38,7 +38,7 @@ grep -q 'BEGIN pi-sup supervisor rules' ~/.codex/AGENTS.md 2>/dev/null ||
   are the supervisor's to check.
 - **Every shell command asks.** pi-sup's built-in gate turns each `bash` or `powershell` call
   into one dialog with four options: `once`, `session`, `deny`, `stop`. Prefer `once`; `session`
-  allows that exact command again without asking until pi restarts.
+  allows that exact command again without asking for the rest of that pi session.
 - **`pi-sup` enforces the floor**, not the supervisor: it refuses an allow on a dialog that breaks
   the floor or has no readable text (exit `4`), and its aliases cannot turn a deny into an allow. An
   agent must not try to route around that.

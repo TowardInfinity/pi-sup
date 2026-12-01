@@ -15,6 +15,8 @@ const SHELL_TOOLS = new Set(["bash", "powershell"]);
 export default function piSupGate(pi: any) {
   // Exact commands the supervisor allowed for the rest of this pi session.
   const sessionAllowed = new Set<string>();
+  // "Allow for session" means this pi session: a new, resumed or forked one asks again.
+  pi.on("session_start", () => sessionAllowed.clear());
 
   pi.on("tool_call", async (event: any, ctx: any) => {
     if (!SHELL_TOOLS.has(event.toolName)) return;

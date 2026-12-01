@@ -19,6 +19,19 @@ Expect many dialogs; most are routine builds and reads.
 
 If `pi-sup` is not on `PATH`, say so and stop; do not fall back to tmux keystrokes.
 
+## Starting pi
+
+Start only when the owner asks. The owner picks one of two starts:
+
+```
+pi-sup start --dir <repo> --idle-min 5 -- --no-extensions   # every shell command is gated
+pi-sup start --dir <repo>                                   # full pi config
+```
+
+With the full config, pi's sub-agents (pi-subagents) run without pi-sup's gate, so their commands
+are not asked about, and a second permission extension adds dialogs of its own. Say so before
+you use it.
+
 ## First move in a session
 
 ```
@@ -51,7 +64,7 @@ fifteen minutes reads as an event. A non-zero exit is something else.
 
 ```
 pi-sup answer <id> once                     # allow this command once
-pi-sup answer <id> session                  # allow this exact command until pi restarts: say why
+pi-sup answer <id> session                  # allow this exact command for this pi session: say why
 pi-sup answer <id> deny                     # block it; pi is told and goes on
 pi-sup answer <id> stop                     # block it and end pi's run
 pi-sup answer <id> --cancel                 # dismiss; always safe (the gate treats it as deny)
@@ -85,6 +98,22 @@ and why in your next message.
 pi runs as the same OS user as the daemon, so it can technically read the state file and answer its
 own dialogs; the floor catches `pi-sup` in a command, which is a guard, not a boundary. A worker
 that can be talked into bypassing its supervisor is a worker to stop.
+
+## Controlling pi
+
+```
+pi-sup model [provider/id]      # list models, or switch; a shared bare id needs provider/id
+pi-sup thinking [level]         # show the levels this model supports, or set one
+pi-sup compact [instructions]   # free context; takes minutes
+pi-sup new                      # fresh session; refused while pi is busy
+pi-sup stats                    # tokens, cost, context_usage.percent
+```
+
+- Match the model to the task: a cheap fast model for routine edits, a stronger one or a higher
+  thinking level for a hard bug. Switch back after.
+- Past about 70% context (`pi-sup stats`), `compact` with a line on what to keep, or write a
+  handover note into the repo and run `new`. `new` also ends every `session` allow.
+- Change the model or level only while pi is idle, and say so in your report.
 
 ## Handing work over
 

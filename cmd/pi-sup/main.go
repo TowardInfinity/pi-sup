@@ -53,6 +53,15 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup log    [-n N] [--name NAME]
   pi-sup watch  [-n N] [--json] [--deltas] [--name NAME]   (live log until the daemon stops)
   pi-sup stop   [--name NAME]
+
+  pi-sup model    [provider/id]    list models, or switch
+  pi-sup thinking [level]          show levels, or set one (off..max, as the model allows)
+  pi-sup compact  [instructions]   summarise pi's context to free it
+  pi-sup new                       start a fresh pi session (only while idle)
+  pi-sup stats                     tokens, cost and context use
+
+  pi-sup skill install [--dir DIR] [--force]   install the supervisor skill for Claude Code
+  pi-sup guide                     print the setup guide for an agent
   pi-sup version
   pi-sup serve  (foreground; what start spawns)
 
@@ -116,6 +125,12 @@ func run(cmd string, args []string) error {
 		return cmdSteer(args)
 	case "answer":
 		return cmdAnswer(args)
+	case "skill":
+		return cmdSkill(args)
+	case "guide":
+		return cmdGuide(args)
+	case "model", "thinking", "compact", "new", "stats":
+		return cmdControl(cmd, args)
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil

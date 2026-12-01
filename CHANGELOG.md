@@ -17,9 +17,21 @@
   call. A dialog that breaks the floor takes only `deny`, `stop`, `no` or `--cancel`, and is
   auto-denied unless `--no-auto-deny`.
 - `dialogs` reports the matched rule as `floor_rule` (was `denylist_match`).
+- **"Allow for session" now ends with the pi session**, so `pi-sup new` asks again.
+- `integrations/claude-code/install.sh` is gone; use `pi-sup skill install`.
 
 ### Added
 
+- **Controls:** `pi-sup model [provider/id]`, `thinking [level]`, `compact [instructions]`, `new`
+  and `stats`. Each is a named command, never a raw pass-through: pi's RPC `bash` command would
+  skip the gate. `model` refuses a bare id that two providers share; `thinking` checks the level
+  against the model; `new` is refused while pi is busy. `status` shows the thinking level and
+  `provider/id`, and follows every change.
+- **`pi-sup skill install`** writes the `pi-supervisor` skill and the `/pi` command, carried in the
+  binary, into `$CLAUDE_CONFIG_DIR` or `~/.claude`. It never writes through a symlink: `--force`
+  replaces a link, never its target. `pi-sup skill print` prints the skill for other agents.
+- **`pi-sup guide`** and `docs/agent-setup.md`: the setup steps for an agent installing pi-sup on a
+  new machine, with an inventory of pi's models and extensions first.
 - **`pi-sup watch`** follows the event log live, one line per event (`--json` for JSONL, `-n` for
   history, `--deltas` for streamed partials), and exits 0 when the daemon stops. Log records carry
   a `seq` number, and the control protocol has an `events` long-poll.

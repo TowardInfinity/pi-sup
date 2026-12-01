@@ -47,7 +47,7 @@ func TestCallRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}
-	if data := resp.Obj("data"); data.Str("sessionId") != "fake-session" {
+	if data := resp.Obj("data"); data.Str("sessionId") != "fake-session-1" {
 		t.Fatalf("unexpected data: %v", data)
 	}
 }

@@ -145,8 +145,11 @@ func (d *Daemon) handleConn(conn net.Conn) {
 	}
 
 	// The request is authenticated, so a long wait gets the longer deadline it needs.
-	if req.Cmd == "wait" || req.Cmd == "events" {
+	if req.Cmd == "wait" || req.Cmd == "events" || req.Cmd == "compact" {
 		wait := time.Duration(req.TimeoutMS) * time.Millisecond
+		if req.Cmd == "compact" {
+			wait = compactTimeout
+		}
 		if wait <= 0 {
 			wait = 5 * time.Minute
 		}
@@ -162,6 +165,20 @@ func failureCode(err error) int {
 		return 5
 	}
 	return 2
+}
+
+// controlResult maps a control's outcome: a bad argument is a usage error, a busy pi is
+// "nothing done", and anything else is what pi said.
+func controlResult(data any, err error) Response {
+	switch {
+	case err == nil:
+		return Response{OK: true, Data: data}
+	case errors.Is(err, ErrBadArg):
+		return Response{Error: err.Error(), Code: 1}
+	case errors.Is(err, ErrBusy):
+		return Response{Error: err.Error(), Code: 2}
+	}
+	return Response{Error: err.Error(), Code: failureCode(err)}
 }
 
 func (d *Daemon) dispatch(req Request) Response {
@@ -227,6 +244,29 @@ func (d *Daemon) dispatch(req Request) Response {
 			timeout = 25 * time.Second
 		}
 		return Response{OK: true, Data: d.EventsSince(context.Background(), req.Since, req.N, timeout)}
+	case "model":
+		if req.Message == "" {
+			cur, models, err := d.Models(context.Background())
+			return controlResult(map[string]any{"current": cur, "models": models}, err)
+		}
+		m, err := d.SetModel(context.Background(), req.Message)
+		return controlResult(m, err)
+	case "thinking":
+		if req.Message == "" {
+			t, err := d.Thinking(context.Background())
+			return controlResult(t, err)
+		}
+		t, err := d.SetThinking(context.Background(), req.Message)
+		return controlResult(t, err)
+	case "compact":
+		data, err := d.Compact(context.Background(), req.Message)
+		return controlResult(data, err)
+	case "new":
+		data, err := d.NewSession(context.Background())
+		return controlResult(data, err)
+	case "stats":
+		data, err := d.Stats(context.Background())
+		return controlResult(data, err)
 	case "stop":
 		go d.Stop("stop requested")
 		return Response{OK: true, Data: "stopping"}

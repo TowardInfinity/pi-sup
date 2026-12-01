@@ -30,7 +30,7 @@ Re-arm the wait after every event. `--until dialog` returns only for a dialog. A
 
 ```
 pi-sup answer <id> once            # allow this command once
-pi-sup answer <id> session         # allow this exact command until pi restarts: say why
+pi-sup answer <id> session         # allow this exact command for this pi session: say why
 pi-sup answer <id> deny            # block it; pi is told and goes on
 pi-sup answer <id> stop            # block it and end pi's run
 pi-sup answer <id> --cancel        # dismiss, always safe (the gate treats it as deny)
