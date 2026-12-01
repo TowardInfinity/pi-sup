@@ -145,6 +145,11 @@ func (d *Daemon) handleConn(conn net.Conn) {
 	}
 
 	// The request is authenticated, so a long wait gets the longer deadline it needs.
+	switch req.Cmd {
+	case "model", "thinking", "new", "stats":
+		// several pi calls in a row, each with its own timeout
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	}
 	if req.Cmd == "wait" || req.Cmd == "events" || req.Cmd == "compact" {
 		wait := time.Duration(req.TimeoutMS) * time.Millisecond
 		if req.Cmd == "compact" {

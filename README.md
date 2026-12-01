@@ -150,7 +150,7 @@ commands. Wiring for the common ones ships here:
 
 - **Claude Code:** a `pi-supervisor` skill plus a `/pi` command, both carried in the binary:
   ```sh
-  pi-sup skill install     # into $CLAUDE_CONFIG_DIR, else ~/.claude; never through a symlink
+  pi-sup skill install     # into $CLAUDE_CONFIG_DIR, else ~/.claude; never through a link below it
   ```
   Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and re-arms
   the watcher.

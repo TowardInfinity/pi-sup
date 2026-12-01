@@ -139,7 +139,9 @@ func installSkill(root string, force bool) ([]string, error) {
 
 func isLink(p string) bool {
 	fi, err := os.Lstat(p)
-	return err == nil && fi.Mode()&os.ModeSymlink != 0
+	// A Windows junction is a reparse point that Lstat reports as irregular, not as a symlink;
+	// writing through it changes another tree just the same.
+	return err == nil && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0
 }
 
 func readLink(p string) string {

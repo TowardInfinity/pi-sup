@@ -44,6 +44,8 @@
 
 ### Security
 
+- **The floor catches path-first PowerShell deletes:** `Remove-Item C:\ -Recurse` and
+  `rd C:\ /s` were missed when the flag came after the path.
 - **Auto-deny checks the options too**, not only the title and message, and on a gate dialog it
   answers Deny.
 - **`--name` must be a plain file name** (`A-Z a-z 0-9 . _ -`, up to 64 characters). `../x` used to

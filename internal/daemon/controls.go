@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -179,7 +180,8 @@ func (d *Daemon) Compact(ctx context.Context, instructions string) (rpc.Record, 
 	if err != nil {
 		return nil, err
 	}
-	data := resp.Obj("data")
+	// A copy: the reader goroutine still holds pi's record and summarises it for the log.
+	data := maps.Clone(resp.Obj("data"))
 	delete(data, "summary") // the whole summary is noise on a terminal; `pi-sup last` is for text
 	return data, nil
 }
@@ -207,7 +209,7 @@ func (d *Daemon) NewSession(ctx context.Context) (rpc.Record, error) {
 	if err := d.refreshState(ctx); err != nil {
 		return nil, err
 	}
-	data := resp.Obj("data")
+	data := maps.Clone(resp.Obj("data")) // see Compact: the reader still holds the original
 	if data == nil {
 		data = rpc.Record{}
 	}
@@ -224,5 +226,5 @@ func (d *Daemon) Stats(ctx context.Context) (rpc.Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	return resp.Obj("data"), nil
+	return maps.Clone(resp.Obj("data")), nil
 }
