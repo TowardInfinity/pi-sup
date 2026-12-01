@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Install pi-sup from its GitHub release, verifying the SHA256 first.
 #   curl -fsSL https://raw.githubusercontent.com/TowardInfinity/pi-sup/main/scripts/install.sh | bash
-# Optional: PI_SUP_VERSION=v0.1.0, PI_SUP_BIN_DIR=/usr/local/bin
+# Optional: PI_SUP_VERSION=v0.1.1, PI_SUP_BIN_DIR=/usr/local/bin, PI_SUP_REPO=owner/repo
 set -euo pipefail
 
 REPO="${PI_SUP_REPO:-TowardInfinity/pi-sup}"
-ASSET_PREFIX="pi-sup"
 DEST="${PI_SUP_BIN_DIR:-$HOME/.local/bin}"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "pi-sup install: $1 is required" >&2; exit 1; }; }
