@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,9 @@ import (
 func buildFakePi(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "fakepi")
+	if runtime.GOOS == "windows" {
+		bin += ".exe" // Windows will not exec a file without the extension
+	}
 	cmd := exec.Command("go", "build", "-o", bin, "../../testdata/fakepi")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
