@@ -91,8 +91,9 @@ pi-sup start --dir <repo> -- --model <provider/id>
 ```
 
 In that case **sub-agents are not gated**: they run inside pi without pi-sup's gate, so their
-shell commands run without asking. A second permission extension adds its own dialogs too. Say
-this to the owner before you use this start.
+shell commands run without asking. A second permission extension adds its own dialogs too: with
+`@aliou/pi-guardrails`, set `features.permissionGate` to `false` in its config, so each command asks
+once and its file policies still apply. Say this to the owner before you use this start.
 
 Add `--no-session` to either start when pi's session should not be saved.
 

@@ -25,7 +25,7 @@ Or take a binary from [Releases](https://github.com/TowardInfinity/pi-sup/releas
 git clone https://github.com/TowardInfinity/pi-sup && cd pi-sup && make build   # Go 1.27+
 ```
 
-Installers accept `PI_SUP_VERSION=v0.1.1`, `PI_SUP_BIN_DIR=/usr/local/bin`, `PI_SUP_REPO=owner/repo`.
+Installers accept `PI_SUP_VERSION=v0.3.2`, `PI_SUP_BIN_DIR=/usr/local/bin`, `PI_SUP_REPO=owner/repo`.
 
 **Setting it up with an agent:** point the agent at
 [`docs/agent-setup.md`](docs/agent-setup.md). It installs pi-sup, installs the supervisor skill,
@@ -79,6 +79,7 @@ pi-sup stats                                       # tokens, cost, context use
 pi-sup skill install [--dir CLAUDE_DIR] [--force]  # the supervisor skill and /pi for Claude Code
 pi-sup skill print                                 # the same instructions, for other agents
 pi-sup guide                                       # the setup guide
+pi-sup gate                                        # write the gate file, print its path (pi -e "$(pi-sup gate)")
 ```
 
 **Controls.** `model`, `thinking`, `compact`, `new` and `stats` are the only pi commands pi-sup
