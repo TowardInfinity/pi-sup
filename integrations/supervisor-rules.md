@@ -74,7 +74,9 @@ pi runs as the same OS user, so it can technically answer its own dialogs; the f
 ## Several workers
 
 Every instance is `--name`-scoped: its own pi process, port, state file, logs, dialogs. Give each its
-own git worktree.
+own git worktree. `pi-sup list` shows every session; `pi-sup wait --any --timeout 900` is one
+background watch for all busy ones and prints the `name` of the session that settled or asked
+(exit `2` when none is busy).
 
 ## Exit codes
 

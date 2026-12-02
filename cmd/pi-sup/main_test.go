@@ -84,6 +84,22 @@ func TestControlArguments(t *testing.T) {
 	}
 }
 
+func TestListAndWaitAnyWithNoSessions(t *testing.T) {
+	t.Setenv("PI_SUP_STATE", t.TempDir())
+	if err := run("list", nil); err != nil {
+		t.Fatalf("list with no sessions: %v", err)
+	}
+	var ce *cliError
+	if err := run("wait", []string{"--any"}); !errors.As(err, &ce) || ce.code != exitNothing {
+		t.Fatalf("wait --any with no sessions: got %v, want exit %d", err, exitNothing)
+	}
+	for _, args := range [][]string{{"x"}, {"--any", "--name", "x"}, {"--any", "../x"}} {
+		if err := run("wait", args); !errors.As(err, &ce) || ce.code != exitUsage {
+			t.Errorf("wait %v: got %v, want a usage error", args, err)
+		}
+	}
+}
+
 func TestDispatchUnknownCommand(t *testing.T) {
 	err := run("nope", nil)
 	var ce *cliError

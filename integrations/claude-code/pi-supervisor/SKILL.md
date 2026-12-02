@@ -149,7 +149,13 @@ Every instance is `--name`-scoped: its own pi process, port, state file, logs an
 ```
 pi-sup status --name feature-a
 pi-sup prompt --name feature-a "read TASK-1.md and do it"
+pi-sup list                                   # every session and its state
+pi-sup wait --any --timeout 900               # one background watch for all busy sessions
 ```
+
+With several sessions, arm one `wait --any` instead of one `wait` per name. It prints the status
+of the session that settled or asked; its `name` says which one to act on. It skips idle sessions,
+and exits `2` when none is busy: give an idle one work first, then re-arm.
 
 Give each its own git worktree: pi-sup isolates the supervisors, not the files.
 

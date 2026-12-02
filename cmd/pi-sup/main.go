@@ -43,7 +43,10 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [--no-gate]
                 [-- pi args...]
   pi-sup status [--name NAME]
+  pi-sup list                      every session: its status, or "not-running" for a stale one
   pi-sup wait   [--until settled|idle|dialog] [--timeout SECONDS] [--name NAME]
+  pi-sup wait   --any [NAME...] [--until ...] [--timeout SECONDS]
+                                   first busy session to finish or ask; idle ones are skipped
   pi-sup prompt <message> [--behavior steer|followUp] [--name NAME]
   pi-sup steer  <message> [--name NAME]
   pi-sup abort  [--name NAME]
@@ -105,6 +108,8 @@ func run(cmd string, args []string) error {
 		return cmdServe(args)
 	case "status":
 		return cmdCall(args, daemon.Request{Cmd: "status"}, 0)
+	case "list", "ls":
+		return cmdList(args)
 	case "dialogs":
 		return cmdDialogs(args)
 	case "abort":
@@ -553,12 +558,16 @@ func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, 
 }
 
 func cmdWait(args []string) error {
-	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, nil)
+	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any"})
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	if len(pos) > 0 {
-		return fail(exitUsage, "usage: pi-sup wait [--until settled|idle|dialog] [--timeout SECONDS]")
+	anyOf := f.flag("any")
+	if anyOf && f.vals["name"] != "" {
+		return fail(exitUsage, "wait --any takes session names as arguments, not --name")
+	}
+	if len(pos) > 0 && !anyOf {
+		return fail(exitUsage, "usage: pi-sup wait [--until settled|idle|dialog] [--timeout SECONDS], or wait --any [NAME...]")
 	}
 	timeout, err := f.num("timeout", 300)
 	if err != nil {
@@ -574,9 +583,28 @@ func cmdWait(args []string) error {
 	default:
 		return fail(exitUsage, "--until must be settled, idle or dialog (got %q)", until)
 	}
-	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
-		Cmd: "wait", Until: until, TimeoutMS: timeout * 1000,
-	}, time.Duration(timeout+30)*time.Second)
+	var resp daemon.Response
+	if anyOf {
+		names := pos
+		if len(names) == 0 {
+			if names, err = daemon.Names(stateDir()); err != nil {
+				return fail(exitUsage, "%v", err)
+			}
+		}
+		for _, n := range names {
+			if err := daemon.ValidName(n); err != nil {
+				return fail(exitUsage, "%q: %v", n, err)
+			}
+		}
+		resp, err = daemon.WaitAny(stateDir(), names, until, time.Duration(timeout)*time.Second)
+		if errors.Is(err, daemon.ErrNothingToWaitFor) {
+			return fail(exitNothing, "%v", err)
+		}
+	} else {
+		resp, err = daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
+			Cmd: "wait", Until: until, TimeoutMS: timeout * 1000,
+		}, time.Duration(timeout+30)*time.Second)
+	}
 	if err != nil {
 		return callFail(err)
 	}
@@ -671,6 +699,32 @@ func cmdLast(args []string) error {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
 	return printJSON(resp.Data)
+}
+
+// cmdList prints every session in the state directory. A state file whose daemon does not answer
+// is a crash's leftover; it is listed as not-running so the supervisor can see it, not skipped.
+func cmdList(args []string) error {
+	pos, _, err := parseArgs(args, nil, nil)
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	if len(pos) > 0 {
+		return fail(exitUsage, "list takes no arguments")
+	}
+	names, err := daemon.Names(stateDir())
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	out := []any{}
+	for _, n := range names {
+		resp, err := daemon.Call(stateDir(), n, daemon.Request{Cmd: "status"}, 5*time.Second)
+		if err != nil || !resp.OK {
+			out = append(out, map[string]string{"name": n, "state": "not-running"})
+			continue
+		}
+		out = append(out, resp.Data)
+	}
+	return printJSON(out)
 }
 
 func envOr(key, def string) string {

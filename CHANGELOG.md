@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.1 — 2026-12-02
+
+### Added
+
+- **`pi-sup list`** prints every session in the state directory with its status. A state file
+  whose daemon does not answer, a crash's leftover, is listed as `not-running`.
+- **`pi-sup wait --any [NAME...]`** waits on every session that is working or waiting on a dialog,
+  and prints the status of the first one that settles or asks. One background watch now covers
+  several sessions. Idle sessions are skipped; with none busy it exits 2.
+
 ## v0.3.0 — 2026-12-02
 
 ### Changed (breaking)

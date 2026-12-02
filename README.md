@@ -138,7 +138,13 @@ log and dialogs.
 pi-sup start --name a --dir wt-a
 pi-sup start --name b --dir wt-b
 pi-sup answer --name a <id-a> deny
+pi-sup list                    # every session with its status; a crash leftover shows "not-running"
+pi-sup wait --any              # the first busy session to settle or ask; prints its status
 ```
+
+`wait --any` waits only on sessions that are working or waiting on a dialog when it starts: an idle
+one would end the wait at once, every time. With no busy session it exits `2`. `wait --any a b`
+limits it to those names.
 
 A dialog id belonging to another instance is rejected (`exit 2`). Give each agent its own git
 worktree if they edit the same repository: pi-sup isolates the supervisors, not the files.

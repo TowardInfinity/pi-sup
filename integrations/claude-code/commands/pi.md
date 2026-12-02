@@ -5,7 +5,9 @@ argument-hint: "[name]"
 ---
 
 The pi worker is supervised through `pi-sup`. Instance name: `$ARGUMENTS` (default `pi`); pass it as
-`--name` on every command when one is given.
+`--name` on every command when one is given. With no name, run `pi-sup list` first: if it shows more
+than one running session, do the steps below for each, and in step 4 arm one
+`pi-sup wait --any --timeout 900` instead.
 
 1. Run `pi-sup status` for that name; its `pending_dialogs` are the dialogs pi is waiting on. If
    `pi-sup` exits 3, pi is not running: report it and offer `pi-sup start --dir <repo>`, do not start it yourself unless asked.
