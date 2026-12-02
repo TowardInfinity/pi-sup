@@ -47,6 +47,10 @@ compiled into the binary. `start` writes it to the state directory and passes it
 Every `bash` and `powershell` tool call then waits for the supervisor's answer. No other extension is
 needed. `--no-gate` turns it off, for when you bring your own permission extension.
 
+Another pi runner can load the same gate: `pi --mode rpc -e "$(pi-sup gate)"`. `pi-sup gate` writes
+the file to the state directory and prints its path. If `@aliou/pi-guardrails` is installed too, set
+its `features.permissionGate` to `false`: its file policies keep working, and each command asks once.
+
 ## Use
 
 ```

@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -97,6 +100,24 @@ func TestListAndWaitAnyWithNoSessions(t *testing.T) {
 		if err := run("wait", args); !errors.As(err, &ce) || ce.code != exitUsage {
 			t.Errorf("wait %v: got %v, want a usage error", args, err)
 		}
+	}
+}
+
+func TestGateWritesTheExtension(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_SUP_STATE", dir)
+	for range 2 { // a second run rewrites the same file
+		if err := run("gate", nil); err != nil {
+			t.Fatalf("gate: %v", err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "pi-sup-gate.ts"))
+	if err != nil || !strings.Contains(string(b), "pi-sup gate: ") {
+		t.Fatalf("gate file: %v", err)
+	}
+	var ce *cliError
+	if err := run("gate", []string{"x"}); !errors.As(err, &ce) || ce.code != exitUsage {
+		t.Fatalf("gate x: got %v, want a usage error", err)
 	}
 }
 

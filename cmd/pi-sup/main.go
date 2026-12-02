@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/TowardInfinity/pi-sup/internal/daemon"
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 )
 
 // version is stamped by the Makefile.
@@ -65,6 +66,8 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
 
   pi-sup skill install [--dir DIR] [--force]   install the supervisor skill for Claude Code
   pi-sup guide                     print the setup guide for an agent
+  pi-sup gate                      write the gate extension to the state dir, print its path
+                                   (for another pi runner: pi -e "$(pi-sup gate)")
   pi-sup version
   pi-sup serve  (foreground; what start spawns)
 
@@ -134,6 +137,8 @@ func run(cmd string, args []string) error {
 		return cmdSkill(args)
 	case "guide":
 		return cmdGuide(args)
+	case "gate":
+		return cmdGate(args)
 	case "model", "thinking", "compact", "new", "stats":
 		return cmdControl(cmd, args)
 	case "version", "-v", "--version":
@@ -699,6 +704,20 @@ func cmdLast(args []string) error {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
 	return printJSON(resp.Data)
+}
+
+// cmdGate writes the gate extension where start puts it and prints the path, so a runner that is
+// not pi-sup can load the same gate with `pi -e`. Writing it again is harmless: same bytes.
+func cmdGate(args []string) error {
+	if len(args) > 0 {
+		return fail(exitUsage, "gate takes no arguments")
+	}
+	path, err := gate.Install(stateDir())
+	if err != nil {
+		return fail(exitUsage, "%v", err)
+	}
+	fmt.Println(path)
+	return nil
 }
 
 // cmdList prints every session in the state directory. A state file whose daemon does not answer

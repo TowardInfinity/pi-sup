@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.2 — 2026-12-02
+
+### Added
+
+- **`pi-sup gate`** writes the gate extension to the state directory and prints its path, so a pi
+  runner that is not pi-sup can load the same gate: `pi --mode rpc -e "$(pi-sup gate)"`.
+
 ## v0.3.1 — 2026-12-02
 
 ### Added
