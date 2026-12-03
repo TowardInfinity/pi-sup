@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/TowardInfinity/pi-sup/internal/rpc"
 	"strings"
 	"testing"
 	"time"
@@ -100,4 +101,14 @@ func asJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// pi can answer a prompt with no data; the CLI must still print that it was taken.
+func TestAccepted(t *testing.T) {
+	if got := accepted(rpc.Record{"type": "response"}); got["accepted"] != true || len(got) != 1 {
+		t.Fatalf("no data: %v", got)
+	}
+	if got := accepted(rpc.Record{"data": map[string]any{"disposition": "started"}}); got["accepted"] != true || got["disposition"] != "started" {
+		t.Fatalf("with data: %v", got)
+	}
 }

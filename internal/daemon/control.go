@@ -204,7 +204,7 @@ func (d *Daemon) dispatch(req Request) Response {
 		if err != nil {
 			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
-		return Response{OK: true, Data: resp.Obj("data")}
+		return Response{OK: true, Data: accepted(resp)}
 	case "steer":
 		if req.Message == "" {
 			return Response{Error: "empty message", Code: 1}
@@ -213,7 +213,7 @@ func (d *Daemon) dispatch(req Request) Response {
 		if err != nil {
 			return Response{Error: err.Error(), Code: failureCode(err)}
 		}
-		return Response{OK: true, Data: resp.Obj("data")}
+		return Response{OK: true, Data: accepted(resp)}
 	case "abort":
 		resp, err := d.Abort(context.Background())
 		if err != nil {
@@ -276,7 +276,11 @@ func (d *Daemon) dispatch(req Request) Response {
 		data, err := d.Stats(context.Background())
 		return controlResult(data, err)
 	case "stop":
+		unread := d.UnreadReply()
 		go d.Stop("stop requested")
+		if unread != "" {
+			return Response{OK: true, Data: map[string]any{"unread_reply": unread}}
+		}
 		return Response{OK: true, Data: "stopping"}
 	default:
 		return Response{Error: "unknown cmd: " + req.Cmd, Code: 1}
@@ -314,4 +318,14 @@ func Call(stateDir, name string, req Request, timeout time.Duration) (Response, 
 		return Response{}, fmt.Errorf("daemon did not answer: %w", err)
 	}
 	return resp, nil
+}
+
+// accepted is pi's answer to a prompt or steer with "accepted": true added. pi may answer with
+// no data at all, and a bare null reads as if nothing happened.
+func accepted(resp rpc.Record) rpc.Record {
+	out := rpc.Record{"accepted": true}
+	for k, v := range resp.Obj("data") {
+		out[k] = v
+	}
+	return out
 }

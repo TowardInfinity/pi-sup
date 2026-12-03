@@ -58,10 +58,12 @@ func TestAsk(t *testing.T) {
 		t.Fatalf("allowed command: exit %d, stdout %q", code, out)
 	}
 
-	// A denylisted one stops the call with the line to answer and the two commands.
-	out, _, code = run("ask", "gh pr merge 5", "--name", "w")
+	// A denylisted one stops the call with the line to answer and the two commands. A command too
+	// long for that line is printed whole as well.
+	long := "gh pr merge 5 && echo " + strings.Repeat("x", 320)
+	out, _, code = run("ask", long, "--name", "w")
 	m := regexp.MustCompile(`answer with pi-sup answer (\S+) once\|deny --name w, then pi-sup ask --resume --name w`).FindStringSubmatch(out)
-	if code != exitDialog || !strings.Contains(out, "w dialog ") || !strings.Contains(out, "[asks: leaves the machine") || m == nil {
+	if code != exitDialog || !strings.Contains(out, "w dialog ") || !strings.Contains(out, "[asks: leaves the machine") || m == nil || !strings.Contains(out, "full command:\n"+long+"\n") {
 		t.Fatalf("dialog: exit %d, stdout %q", code, out)
 	}
 	if out, _, code = run("ask", "say:another", "--name", "w"); code != exitDialog {
@@ -98,5 +100,22 @@ func TestAsk(t *testing.T) {
 	}
 	if _, _, code = run("ask", "x", "--resume"); code != exitUsage {
 		t.Fatalf("task and --resume: exit %d", code)
+	}
+
+	// A reply ask already printed is not handed over again by stop; one nobody read is.
+	if out, _, code = run("stop", "--name", "w"); code != 0 || strings.Contains(out, "unread_reply") {
+		t.Fatalf("stop after ask: exit %d, stdout %q", code, out)
+	}
+	if _, _, code = run("ask", "say:back", "--name", "w"); code != 0 {
+		t.Fatalf("ask after stop: exit %d", code)
+	}
+	if out, _, code = run("prompt", "say:never read", "--name", "w"); code != 0 || !strings.Contains(out, `"accepted": true`) {
+		t.Fatalf("prompt: exit %d, stdout %q", code, out)
+	}
+	if _, _, code = run("wait", "--script", "--until", "idle", "--name", "w", "--timeout", "10"); code != 0 {
+		t.Fatalf("wait: exit %d", code)
+	}
+	if out, _, code = run("stop", "--name", "w"); code != 0 || !strings.Contains(out, `"unread_reply": "never read"`) {
+		t.Fatalf("stop with an unread reply: exit %d, stdout %q", code, out)
 	}
 }

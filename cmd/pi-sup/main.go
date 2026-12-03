@@ -450,7 +450,12 @@ func cmdStop(args []string) error {
 	deadline := start.Add(time.Duration(wait) * time.Second)
 	for time.Now().Before(deadline) {
 		if _, cerr := daemon.Call(stateDir(), name, daemon.Request{Cmd: "status"}, 2*time.Second); cerr != nil {
-			return printJSON(map[string]any{"stopped": true, "name": name, "waited_seconds": int(time.Since(start).Seconds())})
+			out := map[string]any{"stopped": true, "name": name, "waited_seconds": int(time.Since(start).Seconds())}
+			// pi's last reply that nobody read would be lost with the daemon: hand it over.
+			if data, ok := resp.Data.(map[string]any); ok && data["unread_reply"] != nil {
+				out["unread_reply"] = data["unread_reply"]
+			}
+			return printJSON(out)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
