@@ -78,6 +78,10 @@ func TestFleetReportsEachThingOnce(t *testing.T) {
 		{[]sessionSnap{up("a", "working"), hung("b")}, []string{}},
 		{[]sessionSnap{up("a", "working"), up("b", "working")}, []string{"b responsive"}},
 		{[]sessionSnap{up("a", "working"), up("b", "idle")}, []string{"b idle"}},
+		// A worker idle before and after a hang is not reported idle twice.
+		{[]sessionSnap{up("a", "working"), hung("b")}, []string{"b unresponsive"}},
+		{[]sessionSnap{up("a", "working"), up("b", "idle")}, []string{"b responsive"}},
+		{[]sessionSnap{up("a", "working"), up("b", "working")}, []string{}},
 		// A hang that ends with the worker already settled says both.
 		{[]sessionSnap{up("a", "working"), hung("b")}, []string{"b unresponsive"}},
 		{[]sessionSnap{up("a", "working"), up("b", "exited")}, []string{"b responsive", "b exited"}},

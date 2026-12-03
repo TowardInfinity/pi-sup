@@ -47,14 +47,15 @@ type sessionSnap struct {
 // fleet remembers what `watch --all` has reported, so each dialog prints once and each state
 // change prints once, however many polls see it. Only the main loop touches it.
 type fleet struct {
-	seen  map[string]bool   // name + "/" + dialog id
-	stale map[string]bool   // the dialogs already reported as stale
-	state map[string]string // last state per name; also "gone" and "unresponsive"
-	after time.Duration     // a dialog pending this long is reported again as stale; 0: never
+	seen       map[string]bool   // name + "/" + dialog id
+	stale      map[string]bool   // the dialogs already reported as stale
+	state      map[string]string // last state per name; also "gone" and "unresponsive"
+	beforeHang map[string]string // the state a session had when its daemon stopped answering
+	after      time.Duration     // a dialog pending this long is reported again as stale; 0: never
 }
 
 func newFleet(staleAfter time.Duration) *fleet {
-	return &fleet{seen: map[string]bool{}, stale: map[string]bool{}, state: map[string]string{}, after: staleAfter}
+	return &fleet{seen: map[string]bool{}, stale: map[string]bool{}, state: map[string]string{}, beforeHang: map[string]string{}, after: staleAfter}
 }
 
 // live lists the sessions seen that have not been reported gone. A daemon deletes its state
@@ -70,9 +71,9 @@ func (fl *fleet) live() []string {
 	return out
 }
 
-// step turns one poll of one session into events. Dialogs pending at the first poll are
-// reported, since the watch that came before may have exited without showing them. States are
-// reported only as changes: a worker that is idle when the watch starts is not news.
+// step turns one poll of one session into events. What already needs the supervisor at the
+// first poll is reported: pending dialogs, and a worker idle or exited. After that, states are
+// reported only as changes.
 func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 	var out []watchEvent
 	prev, known := fl.state[s.Name]
@@ -93,16 +94,21 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 	case pollHung:
 		if prev != "unresponsive" {
 			out = append(out, watchEvent{Name: s.Name, Event: "unresponsive"})
+			fl.beforeHang[s.Name] = prev
 		}
 		fl.state[s.Name] = "unresponsive"
 		return out
 	}
-	switch prev {
-	case "gone":
-		out = append(out, watchEvent{Name: s.Name, Event: "started"})
-	case "unresponsive":
-		// Said once, so a worker that comes back still working is not left looking hung.
+	if prev == "unresponsive" {
+		// Said once, so a worker that comes back still working is not left looking hung. Its
+		// state is then compared with the one before the hang: idle before and after is not a
+		// second idle.
 		out = append(out, watchEvent{Name: s.Name, Event: "responsive"})
+		prev = fl.beforeHang[s.Name]
+		delete(fl.beforeHang, s.Name)
+	}
+	if prev == "gone" {
+		out = append(out, watchEvent{Name: s.Name, Event: "started"})
 	}
 	for _, dg := range s.Status.Pending {
 		key := s.Name + "/" + dg.ID

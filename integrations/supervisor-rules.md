@@ -68,14 +68,14 @@ pi runs as the same OS user, so it can technically answer its own dialogs; the f
 - Review `git show --stat` and the diff, never pi's summary. pi's reports end with a "NOT verified"
   list; those items are yours. Build its **commits** in a separate worktree.
 - `pi-sup last` is pi's whole final message; `pi-sup log -n 40` is the event summaries.
-  `pi-sup watch` follows them live, for a human in a second terminal.
+  `pi-sup watch --name NAME` follows them live, for a human in a second terminal.
 - `pi-sup stop` asks the daemon to stop pi and exit. Before starting the same name again, confirm
   `pi-sup status` exits `3`.
 
 ## Several workers
 
 Every instance is `--name`-scoped: its own pi process, port, state file, logs, dialogs. Give each its
-own git worktree. `pi-sup list` shows every session. `pi-sup watch --all` is one watch for the
+own git worktree. `pi-sup list` shows every session. `pi-sup watch` is one watch for the
 whole session: it never exits and prints one line per new dialog, per dialog unanswered for 15
 minutes (`stale`), per worker that goes idle or exits, and per daemon that hangs (`unresponsive`, then `responsive`),
 stops (`gone: REASON`) or comes back (`started`), so nothing needs re-arming. `pi-sup wait --any
