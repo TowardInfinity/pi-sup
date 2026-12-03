@@ -17,10 +17,10 @@ pi-sup watch         # run once, in the background; one line per dialog, auto-ru
 ```
 
 pi-sup loads its own gate into pi. A `bash` or `powershell` command runs at once unless some part
-of it is on pi-sup's denylist (pushes, destructive git, `rm -r`, `sudo`, installs, network writes,
-secret files, writes or `cd` outside the repo, `$(…)`, `bash -c` and the like). Those wait for you
-as a dialog titled `pi-sup gate: <tool>` followed by the command, and `deny_rule` says why it
-asked. Commands that ran without a dialog show in `watch` as `NAME auto ID COMMAND`.
+of it destroys work, leaves the machine, changes the system, installs software, reads a secret,
+writes outside the repo, or is hard to judge. Those wait for you as a dialog titled
+`pi-sup gate: <tool>` followed by the command, and `deny_rule` starts with the category.
+Commands that ran without a dialog show in `watch` as `NAME auto ID COMMAND`.
 
 Act only on dialogs in `pending_dialogs`. `pi-sup dialogs` also lists dialogs that were already
 answered or auto-denied, each with its `status`.

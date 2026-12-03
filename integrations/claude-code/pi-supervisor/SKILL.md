@@ -14,12 +14,12 @@ TUI, so there is no "Enter means allow" hazard. There *is* a policy hazard: **yo
 approval gate, and a dialog you allow is a command that runs on the owner's machine.
 
 pi-sup loads its own gate extension into pi. By default the daemon lets a `bash` or `powershell`
-command run at once unless some part of it is on pi-sup's denylist (pushes, destructive git, `rm
--r`, `sudo`, installs, network writes, secret files, writes or `cd` outside the repo, `$(…)`,
-`bash -c` and the like). Those wait for you as a dialog titled `pi-sup gate: <tool>` followed by the
-command; `deny_rule` (in `watch`: `[asks: …]`) says why it asked. What ran without a dialog shows
+command run at once unless some part of it destroys work, leaves the machine, changes the system,
+installs software, reads a secret, writes outside the repo, or is hard to judge (the README has
+the table). Those wait for you as a dialog titled `pi-sup gate: <tool>` followed by the command;
+`deny_rule` (in `watch`: `[asks: …]`) starts with the category. What ran without a dialog shows
 in `watch` as `NAME auto ID COMMAND`: skim those too. `--gate=ask-all` sends every command to you,
-`--deny REGEX` or a `.pi-sup/deny` file in the repo adds patterns. No other extension is needed.
+and `--deny REGEX` or a `.pi-sup/deny` file in the repo adds patterns. No other extension is needed.
 
 If `pi-sup` is not on `PATH`, say so and stop; do not fall back to tmux keystrokes.
 
