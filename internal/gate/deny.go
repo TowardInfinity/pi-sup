@@ -902,6 +902,8 @@ var (
 // secret reports whether a word names a file of credentials. .env.example and the like are not.
 func secret(w string) bool {
 	w = strings.TrimLeft(w, "<>&0123456789")
+	// A quoted Windows path keeps its backslashes: 'C:\Users\me\.ssh\id_rsa'.
+	w = strings.ReplaceAll(w, `\`, "/")
 	if exampleRe.MatchString(w) {
 		return false
 	}
