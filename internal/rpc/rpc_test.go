@@ -55,7 +55,7 @@ var fakePi struct {
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if fakePi.dir != "" {
-		os.RemoveAll(fakePi.dir)
+		_ = os.RemoveAll(fakePi.dir)
 	}
 	os.Exit(code)
 }

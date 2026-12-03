@@ -10,6 +10,12 @@ Fixes from a run on a slow Windows 10 workstation.
   every file. CI now runs the gofmt check on Windows too.
 - **`skill install` prints a SessionStart hook that works on Windows** (through
   `powershell -NoProfile -Command`), and says to merge it into an existing list.
+- **A slow git no longer turns the repeated-commit check off without a word.** Each git call gets
+  10 s instead of 3 s for both, and when git still runs out of time `status` adds a warning and
+  `watch` marks the dialog `[repeats: unknown, git too slow]`. Before, it looked like a branch with
+  no commits.
+- **The printed hook's timeout is 15 s**, up from 5: on that machine each process start took about
+  2.5 s and the hook as a whole took over 6 s.
 - **`start` notes on Windows** that every `powershell` command opens a dialog, and that pi's bash
   tool avoids that.
 

@@ -243,7 +243,10 @@ func TestBranchCommitsSinceMain(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "fix 3e")
 	git("commit", "-q", "--allow-empty", "-m", "fix 3e")
 
-	cs := branchCommits(dir)
+	cs, known := branchCommits(dir)
+	if !known {
+		t.Fatal("git finished, so the commits are known")
+	}
 	var subjects []string
 	for _, c := range cs {
 		subjects = append(subjects, c.Subject)
@@ -251,8 +254,24 @@ func TestBranchCommitsSinceMain(t *testing.T) {
 	if strings.Join(subjects, "|") != "fix 3e|fix 3e" {
 		t.Fatalf("subjects = %q, want the two branch commits only", subjects)
 	}
-	if branchCommits(t.TempDir()) != nil {
-		t.Fatal("a dir that is not a repository should give no commits")
+	if cs, known := branchCommits(t.TempDir()); cs != nil || !known {
+		t.Fatal("a dir that is not a repository should give no commits, and say so")
+	}
+
+	// git out of time is "not known", not "no commits", and both readers say so.
+	defer func(b time.Duration) { gitBudget = b }(gitBudget)
+	gitBudget = time.Nanosecond
+	if cs, known := branchCommits(dir); cs != nil || known {
+		t.Fatalf("a git call that ran out of time: commits %v, known %v", cs, known)
+	}
+	dg := daemon.Dialog{ID: "d1", Title: "pi-sup gate: bash\n\ngit commit -m 'fix 3e'"}
+	rc := dialogRepeats(dir, dg)
+	if !rc.unknown {
+		t.Fatalf("dialogRepeats with git out of time: %+v", rc)
+	}
+	line := watchEventLine(watchEvent{Name: "w", Event: "dialog", Dialog: &dg, RepeatsUnknown: rc.unknown}, time.Now())
+	if !strings.Contains(line, "[repeats: unknown") {
+		t.Fatalf("watch line hides the unknown check: %s", line)
 	}
 }
 

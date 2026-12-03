@@ -2,3 +2,5 @@
 # checkout made gofmt -l list every file on Windows.
 * text=auto eol=lf
 *.exe binary
+# PowerShell scripts keep Windows line endings in a checkout.
+*.ps1 text eol=crlf

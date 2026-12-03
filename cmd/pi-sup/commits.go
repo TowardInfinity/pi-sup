@@ -17,17 +17,26 @@ type commit struct {
 	Subject string `json:"subject"`
 }
 
+// gitBudget is how long each git call in branchCommits may take. One call took about 5 s on a
+// Windows machine whose endpoint scanner slows every process start.
+var gitBudget = 10 * time.Second
+
 // branchCommits lists the commits on dir's branch since it left the default branch, newest first.
 // With no origin/HEAD or origin/main to measure from, it takes the last 30 commits. A dir that is
-// not a git repository gives nil: the caller shows no commits rather than failing.
-func branchCommits(dir string) []commit {
+// not a git repository gives nil. known is false when git ran out of time: the branch's commits
+// are then not known, which is not the same as having none.
+func branchCommits(dir string) (cs []commit, known bool) {
 	if dir == "" {
-		return nil
+		return nil, true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	known = true
 	git := func(args ...string) (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), gitBudget)
+		defer cancel()
 		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
+		if ctx.Err() != nil {
+			known = false
+		}
 		return strings.TrimSpace(string(out)), err == nil
 	}
 	rng := []string{"-n", "30", "HEAD"}
@@ -37,17 +46,22 @@ func branchCommits(dir string) []commit {
 			break
 		}
 	}
+	if !known {
+		return nil, false
+	}
 	out, ok := git(append([]string{"log", "--format=%h%x09%s"}, rng...)...)
 	if !ok || out == "" {
-		return nil
+		return nil, known
 	}
-	var cs []commit
 	for _, line := range strings.Split(out, "\n") {
 		hash, subject, _ := strings.Cut(line, "\t")
 		cs = append(cs, commit{Hash: hash, Subject: subject})
 	}
-	return cs
+	return cs, true
 }
+
+// commitsUnknown is the warning shown when git was too slow to list the branch's commits.
+const commitsUnknown = "git took too long to list the branch's commits: recent_commits is empty and repeated commits are not checked"
 
 // gitCommit finds a `git commit` and the message source that follows it on the same line: -m with
 // a quoted message, or -F/--file with "-" (a heredoc on stdin) or a file path.
@@ -176,8 +190,11 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return fail(exitUsage, "bad status reply: %v", err)
 	}
-	cs := branchCommits(st.Dir)
+	cs, known := branchCommits(st.Dir)
 	view := statusView{Status: st, RecentCommits: cs[:min(len(cs), 5)], Warnings: commitWarnings(st.Pending, cs)}
+	if !known {
+		view.Warnings = append(view.Warnings, commitsUnknown)
+	}
 	if view.RecentCommits == nil {
 		view.RecentCommits = []commit{}
 	}

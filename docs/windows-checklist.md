@@ -13,6 +13,9 @@ does not match, and note the output.
 - **Tell pi to use its bash tool (Git Bash).** The denylist reads POSIX shell only, so every
   `powershell` command opens a dialog. Put "use the bash tool, not powershell" in each task;
   `start` prints a note about this on Windows.
+- **An existing checkout keeps CRLF.** `.gitattributes` applies when git writes a file, and a pull
+  does not rewrite unchanged ones, so `gofmt -l .` still lists files. Clone again, or, with no
+  local changes, run `git rm -r -q --cached .` then `git reset -q --hard`.
 - **The SessionStart hook** has a Windows form (`powershell -NoProfile -Command …`), which
   `pi-sup skill install` prints there. Merge it into any `SessionStart` list you already have.
 
