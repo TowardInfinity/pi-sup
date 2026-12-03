@@ -13,13 +13,15 @@ Control goes through **`pi-sup`**, which speaks pi's own RPC protocol. Nothing h
 TUI, so there is no "Enter means allow" hazard. There *is* a policy hazard: **you** are the
 approval gate, and a dialog you allow is a command that runs on the owner's machine.
 
-pi-sup loads its own gate extension into pi. By default the daemon lets a `bash` or `powershell`
-command run at once unless some part of it destroys work, leaves the machine, changes the system,
+pi-sup loads its own gate extension into pi. By default the daemon lets a `bash` command run at
+once unless some part of it destroys work, leaves the machine, changes the system,
 installs software, reads a secret, writes outside the repo, or is hard to judge (the README has
 the table). Those wait for you as a dialog titled `pi-sup gate: <tool>` followed by the command;
 `deny_rule` (in `watch`: `[asks: …]`) starts with the category. What ran without a dialog shows
 in `watch` as `NAME auto ID COMMAND`: skim those too. `--gate=ask-all` sends every command to you,
 and `--deny REGEX` or a `.pi-sup/deny` file in the repo adds patterns. No other extension is needed.
+The denylist reads POSIX shell only, so every `powershell` command waits for you; on Windows, tell
+pi to use its bash tool (Git Bash) with `rg` and `git grep`.
 
 If `pi-sup` is not on `PATH`, say so and stop; do not fall back to tmux keystrokes.
 

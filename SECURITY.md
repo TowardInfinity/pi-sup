@@ -12,7 +12,7 @@ What this project treats as a security issue:
 - an answer path that can be talked into allowing a command that breaks the floor, or an alias
   that selects a broader grant than it names;
 - a `bash` or `powershell` call that runs without a gate dialog while the gate is loaded in
-  `ask-all` mode, or, in the default denylist mode, a plain spelling of a listed command that the
+  `ask-all` mode, a `powershell` call that runs without one in any mode, or, in the default denylist mode, a plain spelling of a listed command that the
   denylist misses (one a careless model might write, not one built to hide);
 - a control request that is accepted without the token, or from off-host;
 - the state directory, state file or logs readable by other local users (the state file carries

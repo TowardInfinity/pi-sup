@@ -187,6 +187,10 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 		time.Sleep(1500 * time.Millisecond)
 	}
 
+	tool := "bash"
+	if rest, ok := strings.CutPrefix(title, "ps:"); ok { // ps:CMD asks as the powershell tool
+		tool, title = "powershell", rest
+	}
 	dialogID := fmt.Sprintf("dlg-%d", time.Now().UnixNano())
 	ch := make(chan string, 1)
 	mu.Lock()
@@ -197,7 +201,7 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 		"type":    "extension_ui_request",
 		"id":      dialogID,
 		"method":  "select",
-		"title":   gate.TitlePrefix + "bash\n\n" + title,
+		"title":   gate.TitlePrefix + tool + "\n\n" + title,
 		"options": gate.Options,
 	})
 

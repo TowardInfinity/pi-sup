@@ -315,7 +315,8 @@ func watchEventLine(ev watchEvent, now time.Time) string {
 		return ev.Name + " " + ev.Event
 	}
 	if ev.Event == "auto" {
-		return fmt.Sprintf("%s auto %s %s", ev.Name, ev.Dialog.ID, oneLineCut(gate.CommandOf(ev.Dialog.Title, ev.Dialog.Options)))
+		_, command := gate.CommandOf(ev.Dialog.Title, ev.Dialog.Options)
+		return fmt.Sprintf("%s auto %s %s", ev.Name, ev.Dialog.ID, oneLineCut(command))
 	}
 	text := strings.TrimPrefix(ev.Dialog.Title, "pi-sup gate: ")
 	if ev.Dialog.Message != "" {

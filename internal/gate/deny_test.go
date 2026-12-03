@@ -380,11 +380,11 @@ func TestDenyPatterns(t *testing.T) {
 }
 
 func TestCommandOf(t *testing.T) {
-	if got := CommandOf(TitlePrefix+"bash\n\ngo test ./...", Options); got != "go test ./..." {
-		t.Fatalf("CommandOf = %q", got)
+	if tool, got := CommandOf(TitlePrefix+"powershell\n\ngo test ./...", Options); tool != "powershell" || got != "go test ./..." {
+		t.Fatalf("CommandOf = %q, %q", tool, got)
 	}
-	if got := CommandOf("other: bash\n\nls", Options); got != "" {
-		t.Fatalf("a foreign dialog has no gate command: %q", got)
+	if tool, got := CommandOf("other: bash\n\nls", Options); tool != "" || got != "" {
+		t.Fatalf("a foreign dialog has no gate command: %q, %q", tool, got)
 	}
 }
 
