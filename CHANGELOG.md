@@ -18,8 +18,9 @@ The gate opened a supervisor dialog for every shell command, so supervisors spen
   `gh pr merge`, `gh release`, `gh repo delete|archive|transfer|rename`, `gh api -X DELETE`,
   `npm publish`, `docker push`. ssh, scp, rsync, a push to a feature branch, `gh pr create` and
   curl sending data run and show as `auto`. A key handed to ssh (`-i`, `-F`, `IdentityFile=`) is
-  not a secret read. Replaying 21,753 bash calls from real pi sessions, the share that opens a
-  dialog went from 18.6% to under 3%.
+  not a secret read. Replaying 21,777 bash calls from real pi sessions, the share that opens a
+  dialog went from 18.6% to 4.9%; 594 of the rest are one repo whose workflow pushes to main
+  (2.2% without it).
 - **`--deny REGEX`** (repeatable) and a per-repo **`.pi-sup/deny`** file add patterns. A bad
   pattern fails `start`.
 - **`--gate=ask-all`** keeps the old behaviour: a dialog for every command.
