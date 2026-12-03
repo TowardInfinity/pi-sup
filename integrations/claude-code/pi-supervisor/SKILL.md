@@ -32,16 +32,33 @@ With the full config, pi's sub-agents (pi-subagents) run without pi-sup's gate, 
 are not asked about, and a second permission extension adds dialogs of its own. Say so before
 you use it.
 
-Right after a start, make sure **one** `pi-sup watch --all` runs for this supervising session
-(next section). `start` prints the same reminder as `next`.
+Right after a start, make sure the watch runs (next section).
 
-## First move in a session
+## First move in a session: one `pi-sup watch`
 
-**Supervise with one `pi-sup watch --all`, streamed with the Monitor tool, never a `wait` loop.**
-If this session has none running, start it before anything else; one covers every session,
-including ones started later. Re-arming `pi-sup wait --until dialog` after every answer is the
-old pattern: it misses other workers' dialogs, idles and crashes in between. A session that was
-already supervising with `wait` switches over now.
+If this session has no `pi-sup watch` running, start one before anything else and stream its
+output (in Claude Code, with the Monitor tool). One watch covers every session, including ones
+started later, and never exits, so nothing needs re-arming after an answer. Do not loop
+`pi-sup wait` instead: between two waits it misses other workers' dialogs, idles and crashes.
+
+```
+pi-sup watch             # every session; one line per event, never exits
+```
+
+It prints one line per:
+
+- new dialog: `NAME dialog ID COMMAND`, marked `[repeats commit HASH "SUBJECT"]` when it would
+  repeat a commit topic the branch already has;
+- worker that goes idle or exits: `NAME idle`, `NAME exited`;
+- dialog left unanswered for 15 minutes: `NAME stale ID ...`;
+- daemon that hangs (`NAME unresponsive`, then `NAME responsive`), stops (`NAME gone: REASON`,
+  such as `pi exited: exit status 3`) or comes back (`NAME started`). Read a `gone` reason before
+  restarting the worker by the owner's rules.
+
+On start it reports what already needs you: pending dialogs and idle workers, so a restarted
+supervisor catches up from its first lines. `--json` prints one object per line. Without a way to
+stream lines, fall back to `pi-sup wait --until settled --timeout 900` in the background and re-arm
+it after every event; it returns when pi goes idle **or** a dialog opens.
 
 ```
 pi-sup status            # state, model, session id, pid; pending_dialogs is what pi is waiting on
@@ -57,17 +74,9 @@ Act only on dialogs in `pending_dialogs`. `pi-sup dialogs` also lists dialogs th
 answered or auto-denied, each with its `status`.
 
 If a dialog is pending, handle it now (below). If pi is idle and there is queued work, give it the
-next task. Then start **one** watcher for the whole session and stop thinking about it:
+next task.
 
-```
-pi-sup watch --all       # stream it (Monitor tool); one line per dialog, idle, exit, stale dialog or lost daemon
-```
-
-It never exits, so nothing needs re-arming after an answer (see Several agents). Without a way to
-stream lines, fall back to `pi-sup wait --until settled --timeout 900` in the background: it
-returns when pi goes idle **or** when a dialog opens, so re-arm it after every event.
-
-A timeout is **exit 0** with `"timed_out": true` in the payload. Check that field, or every quiet
+For the `wait` fallback, a timeout is **exit 0** with `"timed_out": true` in the payload. Check that field, or every quiet
 fifteen minutes reads as an event. A non-zero exit is something else.
 
 ## Answering a permission dialog
@@ -150,8 +159,8 @@ pi-sup stats                    # tokens, cost, context_usage.percent
 - Build pi's **commits** in a separate worktree, not its dirty working tree.
 - Write findings to a file with `file:line`, expected vs seen, and point pi at it.
 - `pi-sup last` returns pi's whole final message; `pi-sup log -n 40` returns the event summaries
-  (tool commands, errors, dialog titles). `pi-sup watch` follows the same events live; suggest it
-  to the owner when they want to see what pi is doing.
+  (tool commands, errors, dialog titles). `pi-sup watch --name NAME` follows them live; suggest
+  it to the owner when they want to see what pi is doing.
 
 ## Stopping
 
@@ -167,22 +176,11 @@ Every instance is `--name`-scoped: its own pi process, port, state file, logs an
 pi-sup status --name feature-a
 pi-sup prompt --name feature-a "read TASK-1.md and do it"
 pi-sup list                                   # every session and its state
-pi-sup watch --all                            # one line per event, for every session, never exits
 ```
 
-With several sessions, start **one** `watch --all` for the whole supervising session and stream its
-output (in Claude Code, with the Monitor tool), instead of re-arming a `wait` after every answer.
-It prints one line per new dialog (`NAME dialog ID COMMAND`), per worker that goes idle or exits
-(`NAME idle`, `NAME exited`), per dialog left unanswered for 15 minutes (`NAME stale ID ...`), per
-daemon that hangs (`NAME unresponsive`, then `NAME responsive` when it recovers), stops (`NAME gone: REASON`, such as `pi exited: exit
-status 3`) or comes back (`NAME started`). A `gone` worker needs restarting by the owner's rules;
-read the reason before restarting it. It finds sessions
-started after it, shows dialogs already pending when it starts, and marks a dialog that would
-repeat a commit topic the branch already has with `[repeats commit HASH "SUBJECT"]`. `--json` prints one
-object per line instead.
-
-`wait --any --timeout 900` is the one-shot form: it prints the status of the first busy session
-to settle or ask, skips idle ones, and exits `2` when none is busy.
+The one `pi-sup watch` from the first section covers them all. `wait --any --timeout 900` is the
+one-shot form for scripts: it prints the status of the first busy session to settle or ask, skips
+idle ones, and exits `2` when none is busy.
 
 Give each its own git worktree: pi-sup isolates the supervisors, not the files.
 

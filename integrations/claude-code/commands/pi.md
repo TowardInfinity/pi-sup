@@ -18,9 +18,8 @@ than one running session, do the steps below for each.
 3. If pi is idle and `TASKS.md` in its work dir has an unticked item, hand over the next one
    (`pi-sup prompt "read TASKS.md and do the next open item"`), with `--behavior followUp` if it is
    streaming. Do not nudge when real work is queued.
-4. If a `pi-sup watch --all` stream is already running in this session, arm nothing: it never
-   exits and covers every worker. Otherwise start one and stream its lines (the Monitor tool),
-   so each new dialog, idle or exit wakes the session. Do not re-arm a `wait` per answer.
+4. If a `pi-sup watch` stream already runs in this session, arm nothing. Otherwise start one in
+   the Monitor tool, as the skill's first section says.
 
 Report, in one short block: state, what you answered and why, what you verified yourself, and what
 is still only pi's word. Do not claim work is done on the strength of pi's summary.

@@ -57,8 +57,9 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
                 [--reason TEXT]    with deny or stop: pi reads the reason with the refused call
   pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
-  pi-sup watch  [-n N] [--json] [--deltas] [--name NAME]   (live log until the daemon stops)
-  pi-sup watch  --all [NAME...] [--json] [--interval SECONDS] [--stale MINUTES] [--exec CMD]
+  pi-sup watch  [NAME...] [--json] [--interval SECONDS] [--stale MINUTES] [--exec CMD]   (every session)
+  pi-sup watch  --name NAME [-n N] [--json] [--deltas]   (one session's log, until its daemon stops)
+  pi-sup hook   session-start   (Claude Code SessionStart hook: names live workers under the cwd)
                                    one line per new dialog, per dialog unanswered for --stale
                                    (default 15, 0 off), and per worker that goes idle, exits,
                                    starts, hangs (unresponsive, then responsive) or stops (gone), for every
@@ -119,6 +120,8 @@ func run(cmd string, args []string) error {
 		return cmdServe(args)
 	case "status":
 		return cmdStatus(args)
+	case "hook":
+		return cmdHook(args)
 	case "list", "ls":
 		return cmdList(args)
 	case "dialogs":
@@ -205,6 +208,7 @@ func cmdStart(args []string) error {
 	}
 	cfg.Args = fs.Args() // anything after the flags goes to pi itself
 	cfg.StateDir = stateDir()
+	cfg.Version = version
 	if err := daemon.ValidName(cfg.Name); err != nil {
 		return fail(exitUsage, "--name %q: %v", cfg.Name, err)
 	}
@@ -342,6 +346,7 @@ func cmdServe(args []string) error {
 	}
 	cfg.Args = fs.Args()
 	cfg.StateDir = stateDir()
+	cfg.Version = version
 	if cfg.Dir == "" {
 		cfg.Dir, _ = os.Getwd()
 	}
@@ -572,7 +577,7 @@ func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, 
 
 // watchHint is the next step after a start and the better tool than a wait loop. A supervisor
 // that already ran wait loops keeps doing so unless the command output says otherwise.
-const watchHint = "supervise with one `pi-sup watch --all` (Claude Code: in the Monitor tool) for every session, unless one is already running; it never needs re-arming"
+const watchHint = "supervise with one `pi-sup watch` (Claude Code: in the Monitor tool) for every session, unless one is already running; it never needs re-arming"
 
 func cmdWait(args []string) error {
 	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any"})

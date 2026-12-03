@@ -50,6 +50,7 @@ type stateFile struct {
 	PID       int       `json:"pid"`
 	Name      string    `json:"name"`
 	Dir       string    `json:"dir"`
+	Version   string    `json:"version,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }
 

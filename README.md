@@ -65,7 +65,8 @@ pi-sup steer   "skip the migration, do the lint fix first"
 pi-sup abort
 pi-sup wait    --until settled|idle|dialog --timeout 300   # settled also ends on a dialog
 pi-sup log     -n 20
-pi-sup watch                                       # live log, one line per event, until stop
+pi-sup watch                                       # every session: one line per dialog, idle, exit
+pi-sup watch   --name pi -n 20                     # one session's event log, live, until it stops
 pi-sup last                                        # the whole final reply
 pi-sup stop
 pi-sup version
@@ -116,9 +117,10 @@ A dialog from any other extension is answered by `#INDEX` or its exact option te
 not guess what someone else's labels mean. A `confirm` takes `yes`/`no`; `input` and `editor` take
 `--value TEXT`. `--cancel` dismisses any dialog.
 
-**`watch`** prints one line per event as it happens (`-n` sets how much history to show first,
-`--json` prints JSONL, `--deltas` includes the streamed partial messages). It exits 0 when the
-daemon stops, so it can sit in a second terminal for the whole session.
+**`watch`** follows every session and prints a line when one needs the supervisor (see *Several
+agents*). **`watch --name NAME`** follows one session's event log instead, one line per event
+(`-n` sets how much history to show first, `--json` prints JSONL, `--deltas` includes the streamed
+partial messages), and exits 0 when that daemon stops.
 
 An illustrative session, run against the fake pi in `testdata/fakepi` (ids shortened, `status`
 fields trimmed):
@@ -145,12 +147,13 @@ pi-sup start --name b --dir wt-b
 pi-sup answer --name a <id-a> deny
 pi-sup list                    # every session with its status; a crash leftover shows "not-running"
 pi-sup wait --any              # the first busy session to settle or ask; prints its status
-pi-sup watch --all             # one line per dialog, idle, exit, stale dialog or lost daemon; never exits
+pi-sup watch                   # one line per dialog, idle, exit, stale dialog or lost daemon; never exits
 ```
 
-`watch --all` is the long-running form: one watch for a whole supervising session, with no
-re-arming. It polls every session's status (`--interval`, default 2 seconds), finds sessions
-started after it, and prints each dialog once, including one already pending when it starts.
+`watch` is the long-running form: one watch for a whole supervising session, with no re-arming.
+It polls every session's status (`--interval`, default 2 seconds), finds sessions started after
+it, and prints each dialog once. On start it reports what already waits: pending dialogs and idle
+workers. `watch a b` limits it to those names; `--all` is the v0.3 spelling and still works.
 
 | Line | Means |
 |---|---|
@@ -165,7 +168,7 @@ started after it, and prints each dialog once, including one already pending whe
 and `PI_SUP_EVENT` and `PI_SUP_NAME` set. Use it to push events to a phone or a chat:
 
 ```sh
-pi-sup watch --all --exec '[ "$PI_SUP_EVENT" != stale ] || curl -s -d "$PI_SUP_NAME is waiting on you" https://ntfy.example/pi'
+pi-sup watch --exec '[ "$PI_SUP_EVENT" != stale ] || curl -s -d "$PI_SUP_NAME is waiting on you" https://ntfy.example/pi'
 ```
 
 The JSON carries the full command text, so send it only to a server you control.
@@ -193,7 +196,14 @@ commands. Wiring for the common ones ships here:
   pi-sup skill install     # into $CLAUDE_CONFIG_DIR, else ~/.claude; never through a link below it
   ```
   Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and makes
-  sure one `watch --all` is running.
+  sure one `watch` is running. A restarted or compacted supervisor forgets its watch; a
+  SessionStart hook reminds it when workers run under the session's folder:
+  ```json
+  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
+    "command": "command -v pi-sup >/dev/null && pi-sup hook session-start || true"}]}]
+  ```
+  `pi-sup hook session-start` reads only the state files, never a daemon, and prints nothing
+  when no live worker's folder contains, or sits inside, the session's folder.
 - **Codex and opencode:** [`integrations/supervisor-rules.md`](integrations/supervisor-rules.md),
   added to the *supervisor's* own instruction file (`~/.codex/AGENTS.md`,
   `~/.config/opencode/AGENTS.md`). Not to the supervised repo's `AGENTS.md`: pi reads that one.
@@ -218,7 +228,7 @@ command:
 
 The supervisor answers with `{"type":"extension_ui_response","id":"…","value":"Deny"}`. Structured
 in, structured out, identical on Linux, macOS and Windows, and it costs one process plus two pipes.
-To see what pi is doing, as tmux used to show, run `pi-sup watch`.
+To see what pi is doing, as tmux used to show, run `pi-sup watch --name NAME`.
 
 ## Design
 
