@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,9 @@ type Config struct {
 	NoAutoDeny bool     `json:"no_auto_deny,omitempty"`
 	NoGate     bool     `json:"no_gate,omitempty"` // do not load pi-sup's own gate extension into pi
 	Version    string   `json:"version,omitempty"` // the pi-sup build serving this session
+	// Gate is gate.ModeDenylist (the default, also "") or gate.ModeAskAll.
+	Gate string   `json:"gate,omitempty"`
+	Deny []string `json:"deny,omitempty"` // --deny patterns, on top of the built-in list and .pi-sup/deny
 }
 
 // Dialog is one pending (or answered) permission request from pi.
@@ -61,32 +65,36 @@ type Dialog struct {
 	Options  []string  `json:"options,omitempty"`
 	OpenedAt time.Time `json:"opened_at"`
 	Denied   string    `json:"floor_rule,omitempty"` // the floor rule that auto-denied it
-	Status   string    `json:"status"`               // pending | answered | auto-denied
+	Asks     string    `json:"deny_rule,omitempty"`  // the denylist entry that made a gate dialog ask
+	Status   string    `json:"status"`               // pending | answered | auto-denied | auto-allowed
 	Answer   string    `json:"answer,omitempty"`
 }
 
 // Status is the snapshot the CLI prints.
 type Status struct {
-	Name          string    `json:"name"`
-	Version       string    `json:"version,omitempty"` // the daemon's pi-sup build: restart a worker on an old one
-	Dir           string    `json:"dir"`
-	PID           int       `json:"pid"`
-	Model         string    `json:"model,omitempty"`
-	Thinking      string    `json:"thinking,omitempty"`
-	SessionID     string    `json:"session_id,omitempty"`
-	Ready         bool      `json:"ready"`
-	RunPending    bool      `json:"run_pending"`
-	TimedOut      bool      `json:"timed_out,omitempty"`
-	Streaming     bool      `json:"streaming"`
-	Queued        int       `json:"queued"`
-	LastEvent     string    `json:"last_event,omitempty"`
-	LastEventAt   time.Time `json:"last_event_at,omitempty"`
-	IdleSeconds   float64   `json:"idle_seconds"`
-	State         string    `json:"state"` // working | idle | waiting-on-dialog | exited
-	Prompts       int       `json:"prompts_sent"`
-	Nudges        int       `json:"nudges_sent"`
-	Pending       []Dialog  `json:"pending_dialogs"`
-	AnsweredCount int       `json:"answered_dialogs"`
+	Name        string    `json:"name"`
+	Version     string    `json:"version,omitempty"` // the daemon's pi-sup build: restart a worker on an old one
+	Dir         string    `json:"dir"`
+	PID         int       `json:"pid"`
+	Model       string    `json:"model,omitempty"`
+	Thinking    string    `json:"thinking,omitempty"`
+	SessionID   string    `json:"session_id,omitempty"`
+	Ready       bool      `json:"ready"`
+	RunPending  bool      `json:"run_pending"`
+	TimedOut    bool      `json:"timed_out,omitempty"`
+	Streaming   bool      `json:"streaming"`
+	Queued      int       `json:"queued"`
+	LastEvent   string    `json:"last_event,omitempty"`
+	LastEventAt time.Time `json:"last_event_at,omitempty"`
+	IdleSeconds float64   `json:"idle_seconds"`
+	State       string    `json:"state"` // working | idle | waiting-on-dialog | exited
+	Prompts     int       `json:"prompts_sent"`
+	Nudges      int       `json:"nudges_sent"`
+	Pending     []Dialog  `json:"pending_dialogs"`
+	// AutoAllowed is the newest gate commands the denylist let run without a dialog, oldest
+	// first, so `watch` can show each one.
+	AutoAllowed   []Dialog `json:"auto_allowed,omitempty"`
+	AnsweredCount int      `json:"answered_dialogs"`
 }
 
 // Daemon holds the child process and the state built from its event stream.
@@ -109,6 +117,7 @@ type Daemon struct {
 	seq      uint64 // seq of the newest record in events; each stored record carries its own
 	lastText string // the newest assistant reply, kept outside the ring so eviction cannot lose it
 	dialogs  map[string]*Dialog
+	deny     *gate.Denylist // nil in ask-all mode: every gate dialog goes to the supervisor
 	answered int
 	ready    bool
 	// runPending is true from an accepted prompt until agent_settled: pi's "started" reply
@@ -210,6 +219,11 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}
 	}()
 
+	dl, err := Denylist(d.cfg)
+	if err != nil {
+		return err
+	}
+	d.deny = dl
 	args := d.cfg.Args
 	if !d.cfg.NoGate {
 		ext, err := gate.Install(d.cfg.StateDir)
@@ -474,19 +488,59 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 	d.dialogs[dg.ID] = dg
 	d.pruneDialogsLocked()
 
-	if d.cfg.NoAutoDeny {
-		return
-	}
 	// The same text buildAnswer checks, options included, so a command cannot reach the
 	// supervisor through a field auto-deny never read.
-	if m := policy.Match(dialogText(*dg)); m != "" {
-		dg.Denied = m
+	floor := policy.Match(dialogText(*dg))
+	if floor != "" {
+		if d.cfg.NoAutoDeny {
+			return
+		}
+		dg.Denied = floor
 		dg.Status = "auto-denied"
 		dg.Answer = "denied"
 		payload := denyValue(dg)
 		go d.respond(dg.ID, payload)
-		d.logf("auto-denied dialog %s (floor rule %q): %s", dg.ID, m, oneLine(dg.Title))
+		d.logf("auto-denied dialog %s (floor rule %q): %s", dg.ID, floor, oneLine(dg.Title))
+		return
 	}
+	command := gate.CommandOf(dg.Title, dg.Options)
+	if d.deny == nil || command == "" {
+		return
+	}
+	if why := d.deny.Check(command); why != "" {
+		dg.Asks = why
+		return
+	}
+	dg.Status = "auto-allowed"
+	dg.Answer = gate.AllowOnce
+	go d.respond(dg.ID, map[string]any{"type": "extension_ui_response", "id": dg.ID, "value": gate.AllowOnce})
+	d.logf("auto-allowed dialog %s: %s", dg.ID, oneLine(command))
+}
+
+// Denylist builds the gate's denylist for a config: the built-in rules, --deny and the worker
+// dir's .pi-sup/deny. It returns nil in ask-all mode.
+func Denylist(cfg Config) (*gate.Denylist, error) {
+	switch cfg.Gate {
+	case gate.ModeAskAll:
+		return nil, nil
+	case "", gate.ModeDenylist:
+	default:
+		return nil, fmt.Errorf("--gate %q: use %s or %s", cfg.Gate, gate.ModeDenylist, gate.ModeAskAll)
+	}
+	dl := &gate.Denylist{Dir: cfg.Dir}
+	for _, p := range cfg.Deny {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, fmt.Errorf("--deny %q: %v", p, err)
+		}
+		dl.Extra = append(dl.Extra, re)
+	}
+	file, err := gate.LoadDenyFile(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	dl.Extra = append(dl.Extra, file...)
+	return dl, nil
 }
 
 // denyValue is the automatic answer to a dialog that breaks the floor.
@@ -611,6 +665,7 @@ func (d *Daemon) statusLocked() Status {
 		}
 	}
 	st.Pending = d.pendingLocked()
+	st.AutoAllowed = d.autoAllowedLocked(50)
 	return st
 }
 
@@ -622,6 +677,21 @@ func (d *Daemon) pendingLocked() []Dialog {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].OpenedAt.Before(out[j].OpenedAt) })
+	return out
+}
+
+// autoAllowedLocked returns the newest n auto-allowed dialogs, oldest first.
+func (d *Daemon) autoAllowedLocked(n int) []Dialog {
+	var out []Dialog
+	for _, dg := range d.dialogs {
+		if dg.Status == "auto-allowed" {
+			out = append(out, *dg)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].OpenedAt.Before(out[j].OpenedAt) })
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
 	return out
 }
 

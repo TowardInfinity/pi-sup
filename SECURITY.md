@@ -4,14 +4,16 @@
 
 pi-sup is a local control plane for one `pi` process. It is **a guardrail, not a sandbox**. The
 model still runs commands on your machine with your privileges. The built-in gate makes every shell
-command wait for the supervisor, and the floor stops a supervisor (human or agent) from approving
+command on its denylist (every command with `--gate=ask-all`) wait for the supervisor, and the floor stops a supervisor (human or agent) from approving
 the worst commands. Neither contains a hostile model.
 
 What this project treats as a security issue:
 
 - an answer path that can be talked into allowing a command that breaks the floor, or an alias
   that selects a broader grant than it names;
-- a `bash` or `powershell` call that runs without a gate dialog while the gate is loaded;
+- a `bash` or `powershell` call that runs without a gate dialog while the gate is loaded in
+  `ask-all` mode, or, in the default denylist mode, a spelling of a listed command that the
+  denylist misses;
 - a control request that is accepted without the token, or from off-host;
 - the state directory, state file or logs readable by other local users (the state file carries
   the control token, and the logs carry commands);
@@ -45,6 +47,10 @@ Expect an acknowledgement within a week. There is no bug bounty.
   downloaded code, recursive deletes of `/`, `~` or a drive root, force pushes, package publishes,
   `pi-sup`). Everything else is the supervisor's judgment. Keep a human in the loop for anything
   destructive.
+- **The denylist is a list.** In the default mode a command runs unasked unless a part of it
+  matches. It cannot see what a script does: pi can write `x.sh` and run `./x.sh`. Every such
+  command is logged and shows in `pi-sup watch` as `auto`. Run pi under pi-sandbox, or use
+  `--gate=ask-all`, when that is not enough.
 - **`--no-gate` removes the gate.** Without it, or another permission extension, pi runs every
   command without asking, and pi-sup has nothing to answer.
 - **Unsigned binaries.** Releases are static binaries plus `SHA256SUMS`; the installers verify the

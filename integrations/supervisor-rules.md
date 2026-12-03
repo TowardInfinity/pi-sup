@@ -13,17 +13,20 @@ If `pi-sup` is not on `PATH`, say so and stop.
 
 ```
 pi-sup status        # state, model, session id, pid; pending_dialogs is what pi is waiting on
-pi-sup wait --until settled --timeout 900     # background; returns on idle OR on a dialog
+pi-sup watch         # run once, in the background; one line per dialog, auto-run command, idle or exit
 ```
 
-pi-sup loads its own gate into pi, so **every** `bash` or `powershell` command waits for you as
-a dialog titled `pi-sup gate: <tool>` followed by the command. Expect many dialogs; most are
-routine.
+pi-sup loads its own gate into pi. A `bash` or `powershell` command runs at once unless some part
+of it is on pi-sup's denylist (pushes, destructive git, `rm -r`, `sudo`, installs, network writes,
+secret files, writes or `cd` outside the repo, `$(…)`, `bash -c` and the like). Those wait for you
+as a dialog titled `pi-sup gate: <tool>` followed by the command, and `deny_rule` says why it
+asked. Commands that ran without a dialog show in `watch` as `NAME auto ID COMMAND`.
 
 Act only on dialogs in `pending_dialogs`. `pi-sup dialogs` also lists dialogs that were already
 answered or auto-denied, each with its `status`.
 
-Re-arm the wait after every event. `--until dialog` returns only for a dialog. A timeout is exit
+Without a way to stream lines, use `pi-sup wait --script --until settled --timeout 900` in the
+background and re-arm it after every event (`wait` refuses without `--script`). A timeout is exit
 `0` with `"timed_out": true`: check the field, or a quiet fifteen minutes looks like an event.
 
 ## Answering a dialog
@@ -78,8 +81,8 @@ Every instance is `--name`-scoped: its own pi process, port, state file, logs, d
 own git worktree. `pi-sup list` shows every session. `pi-sup watch` is one watch for the
 whole session: it never exits and prints one line per new dialog, per dialog unanswered for 15
 minutes (`stale`), per worker that goes idle or exits, and per daemon that hangs (`unresponsive`, then `responsive`),
-stops (`gone: REASON`) or comes back (`started`), so nothing needs re-arming. `pi-sup wait --any
---timeout 900` is the one-shot form; it prints the `name` of the session that settled or asked
+stops (`gone: REASON`) or comes back (`started`), so nothing needs re-arming. `pi-sup wait --script
+--any --timeout 900` is the one-shot form; it prints the `name` of the session that settled or asked
 (exit `2` when none is busy).
 
 ## Exit codes

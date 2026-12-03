@@ -12,7 +12,7 @@ import (
 
 func startNamed(t *testing.T, bin, stateDir, name string) *Daemon {
 	t.Helper()
-	d := New(Config{Name: name, Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
+	d := New(Config{Gate: "ask-all", Name: name, Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}

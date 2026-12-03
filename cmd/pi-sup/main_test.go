@@ -93,7 +93,7 @@ func TestListAndWaitAnyWithNoSessions(t *testing.T) {
 		t.Fatalf("list with no sessions: %v", err)
 	}
 	var ce *cliError
-	if err := run("wait", []string{"--any"}); !errors.As(err, &ce) || ce.code != exitNothing {
+	if err := run("wait", []string{"--script", "--any"}); !errors.As(err, &ce) || ce.code != exitNothing {
 		t.Fatalf("wait --any with no sessions: got %v, want exit %d", err, exitNothing)
 	}
 	for _, args := range [][]string{{"--all", "--name", "x"}, {"--all", "../x"}, {"--all", "--interval", "0"}, {"--name", "x", "--stale", "5"}, {"--name", "x", "--exec", "true"}, {"-n", "3", "--interval", "2"}, {"--name", "x", "a"}} {
@@ -101,7 +101,8 @@ func TestListAndWaitAnyWithNoSessions(t *testing.T) {
 			t.Errorf("watch %v: got %v, want a usage error", args, err)
 		}
 	}
-	for _, args := range [][]string{{"x"}, {"--any", "--name", "x"}, {"--any", "../x"}} {
+	// Without --script, wait refuses before it looks for a session: supervisors run watch.
+	for _, args := range [][]string{{"--script", "x"}, {"--script", "--any", "--name", "x"}, {"--script", "--any", "../x"}, {}, {"--any"}, {"--until", "dialog", "--timeout", "60"}} {
 		if err := run("wait", args); !errors.As(err, &ce) || ce.code != exitUsage {
 			t.Errorf("wait %v: got %v, want a usage error", args, err)
 		}
