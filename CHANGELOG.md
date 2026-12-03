@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.4 — 2026-12-03
+
+### Changed
+
+- **`pi-sup start` names the next step**: its output has a `next` field saying to supervise with
+  one `pi-sup watch --all`. **`pi-sup wait`** prints the same tip on stderr after its result. A
+  supervisor that had been re-arming a `wait` per dialog kept doing so after v0.3.3, because only
+  the skill said otherwise.
+- The skill puts "one `watch --all`, never a `wait` loop" first in a supervising session, and
+  again right after a start.
+
 ## v0.3.3 — 2026-12-03
 
 ### Added

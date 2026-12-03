@@ -300,6 +300,7 @@ func cmdStart(args []string) error {
 				"dir":     cfg.Dir,
 				"log":     logPath,
 				"status":  resp.Data,
+				"next":    watchHint,
 			})
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -569,6 +570,10 @@ func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, 
 	return pos, f, nil
 }
 
+// watchHint is the next step after a start and the better tool than a wait loop. A supervisor
+// that already ran wait loops keeps doing so unless the command output says otherwise.
+const watchHint = "supervise with one `pi-sup watch --all` (Claude Code: in the Monitor tool) for every session, unless one is already running; it never needs re-arming"
+
 func cmdWait(args []string) error {
 	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any"})
 	if err != nil {
@@ -623,7 +628,10 @@ func cmdWait(args []string) error {
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
-	return printJSON(resp.Data)
+	err = printJSON(resp.Data)
+	// After the result, so `2>&1 | tail` still shows it to a supervisor re-arming waits by hand.
+	fmt.Fprintln(os.Stderr, "pi-sup: tip: "+watchHint)
+	return err
 }
 
 func cmdPrompt(args []string) error {
