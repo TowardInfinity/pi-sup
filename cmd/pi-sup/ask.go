@@ -140,6 +140,10 @@ func askStatus(name string) (daemon.Status, error) {
 // askDialog prints the dialog as watch would, with the two commands that answer it and go on.
 func askDialog(name string, dg daemon.Dialog, resumeHint string) error {
 	fmt.Println(watchEventLine(watchEvent{Name: name, Event: "dialog", Dialog: &dg}, time.Now()))
+	// The line above is cut to 300 characters on one line; the command must be read whole.
+	if _, command := gate.CommandOf(dg.Title, dg.Options); command != "" && oneLineCut(command) != command {
+		fmt.Printf("full command:\n%s\n", command)
+	}
 	nameFlag := ""
 	if name != "pi" {
 		nameFlag = " --name " + name
