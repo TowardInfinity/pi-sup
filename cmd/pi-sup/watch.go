@@ -13,22 +13,30 @@ import (
 	"github.com/TowardInfinity/pi-sup/internal/rpc"
 )
 
-// cmdWatch follows the daemon's event log live, one line per record, until the daemon stops.
+// cmdWatch follows every session by default: one line per dialog, idle, exit or lost daemon.
+// --name, -n or --deltas follow one session's event log instead, record by record. --all is the
+// v0.3 spelling of the default and still accepted.
 func cmdWatch(args []string) error {
 	pos, f, err := parseArgs(args, []string{"n", "name", "interval", "stale", "exec"}, []string{"json", "deltas", "all"})
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
-	if f.flag("all") {
+	_, hasName := f.vals["name"]
+	_, hasN := f.vals["n"]
+	oneLog := hasName || hasN || f.flag("deltas")
+	if !oneLog {
 		return watchAll(pos, f)
+	}
+	if f.flag("all") {
+		return fail(exitUsage, "watch follows every session by default; --name, -n and --deltas follow one log, so they do not go with --all")
 	}
 	for _, all := range []string{"interval", "stale", "exec"} {
 		if _, ok := f.vals[all]; ok {
-			return fail(exitUsage, "--%s works only with watch --all", all)
+			return fail(exitUsage, "--%s is for watching every session, not one log (--name, -n, --deltas)", all)
 		}
 	}
 	if len(pos) > 0 {
-		return fail(exitUsage, "usage: pi-sup watch [-n N] [--json] [--deltas] [--name NAME], or watch --all [NAME...]")
+		return fail(exitUsage, "usage: pi-sup watch [NAME...], or watch --name NAME [-n N] [--json] [--deltas] for one log")
 	}
 	n, err := f.num("n", 20)
 	if err != nil {

@@ -118,7 +118,9 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 		}
 	}
 	cur := s.Status.State
-	if known && prev != "gone" && cur != prev && (cur == "idle" || cur == "exited") {
+	// A worker first seen idle or exited is reported too: a supervisor that starts watching
+	// (or restarts) learns at once which worker needs a task, not only which one asks.
+	if prev != "gone" && cur != prev && (cur == "idle" || cur == "exited") {
 		out = append(out, watchEvent{Name: s.Name, Event: cur})
 	}
 	fl.state[s.Name] = cur
@@ -132,9 +134,6 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 // Each session has its own poller, so a hung daemon delays only its own lines. The pollers only
 // report; the main loop owns the fleet and does all the printing.
 func watchAll(names []string, f flags) error {
-	if f.vals["name"] != "" || f.vals["n"] != "" || f.flag("deltas") {
-		return fail(exitUsage, "watch --all takes session names as arguments, and no --name, -n or --deltas")
-	}
 	for _, n := range names {
 		if err := daemon.ValidName(n); err != nil {
 			return fail(exitUsage, "%q: %v", n, err)

@@ -67,3 +67,30 @@ func WaitAny(stateDir string, names []string, until string, timeout time.Duratio
 	}
 	return r.resp, nil
 }
+
+// Session is what a daemon's state file says about it, read without calling the daemon: fast,
+// and safe when the daemon hangs. PID is pi's process, not the daemon's.
+type Session struct {
+	Name      string
+	Dir       string
+	PID       int
+	StartedAt time.Time
+}
+
+// Sessions reads every state file in stateDir. A file left by a crash is included: the caller
+// checks PID to tell a live session from a leftover.
+func Sessions(stateDir string) ([]Session, error) {
+	names, err := Names(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Session
+	for _, n := range names {
+		sf, err := readState(StatePath(stateDir, n))
+		if err != nil {
+			continue
+		}
+		out = append(out, Session{Name: n, Dir: sf.Dir, PID: sf.PID, StartedAt: sf.StartedAt})
+	}
+	return out, nil
+}

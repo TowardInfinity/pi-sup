@@ -54,8 +54,9 @@ func TestFleetReportsEachThingOnce(t *testing.T) {
 		snaps []sessionSnap
 		want  []string
 	}{
-		// A dialog already pending when the watch starts is shown; an idle worker is not news.
-		{[]sessionSnap{up("a", "waiting-on-dialog", "d1"), up("b", "idle")}, []string{"a dialog d1"}},
+		// What already needs the supervisor when the watch starts is shown: a pending dialog, and
+		// an idle worker waiting for its next task. A restarted supervisor catches up this way.
+		{[]sessionSnap{up("a", "waiting-on-dialog", "d1"), up("b", "idle")}, []string{"a dialog d1", "b idle"}},
 		{[]sessionSnap{up("a", "waiting-on-dialog", "d1"), up("b", "idle")}, []string{}},
 		// a's dialog is answered and a works on; b gets a prompt.
 		{[]sessionSnap{up("a", "working"), up("b", "working")}, []string{}},
@@ -327,6 +328,40 @@ func TestParseMinutes(t *testing.T) {
 	for _, in := range []string{"-1", "soon", "-5m"} {
 		if _, err := parseMinutes(in); err == nil {
 			t.Errorf("%q: want an error", in)
+		}
+	}
+}
+
+// The session-start hook tells a session only about workers in its own folder tree, and only
+// live ones: another folder's workers belong to another supervisor.
+func TestSessionStartContext(t *testing.T) {
+	root := t.TempDir()
+	worker := filepath.Join(root, "repo-wt")
+	other := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(filepath.Join(worker, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessions := []daemon.Session{{Name: "w1", Dir: worker, PID: 10}, {Name: "dead", Dir: worker, PID: 11}, {Name: "far", Dir: other, PID: 12}}
+	alive := func(pid int) bool { return pid != 11 }
+	for _, tc := range []struct {
+		cwd  string
+		want []string
+	}{
+		{root, []string{"w1"}},
+		{filepath.Join(worker, "sub"), []string{"w1"}},
+		{t.TempDir(), nil},
+	} {
+		got := sessionStartContext(tc.cwd, sessions, alive)
+		if (got == "") != (tc.want == nil) {
+			t.Fatalf("cwd %s: got %q, want names %v", tc.cwd, got, tc.want)
+		}
+		for _, n := range tc.want {
+			if !strings.Contains(got, "- "+n+" in ") {
+				t.Fatalf("cwd %s: %q lacks %s", tc.cwd, got, n)
+			}
+		}
+		if strings.Contains(got, "dead") || strings.Contains(got, "far") {
+			t.Fatalf("cwd %s: %q names a dead or unrelated worker", tc.cwd, got)
 		}
 	}
 }

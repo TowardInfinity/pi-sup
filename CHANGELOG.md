@@ -1,15 +1,33 @@
 # Changelog
 
-## v0.3.4 — 2026-12-03
+## v0.4.0 — 2026-12-03
+
+A supervisor that restarted or compacted kept re-arming `pi-sup wait` per dialog, because only the
+skill said otherwise and a resumed session does not reread it. This release puts the one-watch
+flow in the tool itself.
+
+### Breaking
+
+- **Plain `pi-sup watch` follows every session** (what `watch --all` did). The single-session log
+  is now `watch --name NAME`; `-n` or `--deltas` also select it. Only bare `watch` and
+  `watch --json` change meaning. `--all` is still accepted.
+
+### Added
+
+- **`pi-sup hook session-start`**, for a Claude Code SessionStart hook. When live workers run
+  under the session's folder (or the session runs inside a worker's), it names them and says to
+  start one `pi-sup watch` unless one runs. It reads state files only, never calls a daemon, and
+  prints nothing otherwise. `skill install` prints the settings entry when it is missing; it
+  never edits `settings.json`.
+- **`status` and `list` report the daemon's `version`**, so a worker on an old build is a fact
+  rather than a guess.
+- **`start` names the next step** in a `next` field, and **`wait`** prints the same tip on stderr.
 
 ### Changed
 
-- **`pi-sup start` names the next step**: its output has a `next` field saying to supervise with
-  one `pi-sup watch --all`. **`pi-sup wait`** prints the same tip on stderr after its result. A
-  supervisor that had been re-arming a `wait` per dialog kept doing so after v0.3.3, because only
-  the skill said otherwise.
-- The skill puts "one `watch --all`, never a `wait` loop" first in a supervising session, and
-  again right after a start.
+- **`watch` reports idle workers it finds on start**, as it already did pending dialogs, so a
+  restarted supervisor learns from the first lines which worker needs a task.
+- The skill states the watch flow once, in its first section, instead of in three places.
 
 ## v0.3.3 — 2026-12-03
 

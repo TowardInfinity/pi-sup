@@ -52,8 +52,16 @@ func cmdSkill(args []string) error {
 	for _, line := range written {
 		fmt.Println(line)
 	}
+	if b, err := os.ReadFile(filepath.Join(root, "settings.json")); err == nil && !bytes.Contains(b, []byte("pi-sup hook session-start")) {
+		fmt.Fprintln(os.Stderr, "pi-sup: tip: add the SessionStart hook so a restarted supervisor is told its workers are live:\n"+sessionStartHook)
+	}
 	return nil
 }
+
+// sessionStartHook is the settings.json entry for `pi-sup hook session-start`. pi-sup prints it
+// rather than writing it: settings.json is the owner's file, often a link into a dotfiles repo.
+const sessionStartHook = `  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
+    "command": "command -v pi-sup >/dev/null && pi-sup hook session-start || true"}]}]`
 
 func printEmbedded(name string) error {
 	b, err := pisup.Files.ReadFile(name)

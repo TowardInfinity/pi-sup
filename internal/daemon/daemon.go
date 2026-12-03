@@ -49,6 +49,7 @@ type Config struct {
 	Nudge      string   `json:"nudge,omitempty"`
 	NoAutoDeny bool     `json:"no_auto_deny,omitempty"`
 	NoGate     bool     `json:"no_gate,omitempty"` // do not load pi-sup's own gate extension into pi
+	Version    string   `json:"version,omitempty"` // the pi-sup build serving this session
 }
 
 // Dialog is one pending (or answered) permission request from pi.
@@ -67,6 +68,7 @@ type Dialog struct {
 // Status is the snapshot the CLI prints.
 type Status struct {
 	Name          string    `json:"name"`
+	Version       string    `json:"version,omitempty"` // the daemon's pi-sup build: restart a worker on an old one
 	Dir           string    `json:"dir"`
 	PID           int       `json:"pid"`
 	Model         string    `json:"model,omitempty"`
@@ -241,7 +243,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.token = randomToken()
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	sf := stateFile{Port: port, Token: d.token, PID: client.PID(), Name: d.cfg.Name, Dir: d.cfg.Dir, StartedAt: time.Now()}
+	sf := stateFile{Port: port, Token: d.token, PID: client.PID(), Name: d.cfg.Name, Dir: d.cfg.Dir, Version: d.cfg.Version, StartedAt: time.Now()}
 	if err := writeState(d.statePath, sf); err != nil {
 		// pi is already running: leaving it would orphan it (darwin has no Pdeathsig).
 		_ = ln.Close()
@@ -574,6 +576,7 @@ func (d *Daemon) Status() Status {
 func (d *Daemon) statusLocked() Status {
 	st := Status{
 		Name:          d.cfg.Name,
+		Version:       d.cfg.Version,
 		Dir:           d.cfg.Dir,
 		Model:         d.model,
 		Thinking:      d.thinking,
