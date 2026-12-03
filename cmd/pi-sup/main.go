@@ -285,7 +285,6 @@ func cmdStart(args []string) error {
 			_ = json.Unmarshal(raw, &st)
 		}
 		if err == nil && resp.OK && st.Ready {
-			_ = cmd.Process.Release()
 			return printJSON(map[string]any{
 				"started": true,
 				"name":    cfg.Name,
