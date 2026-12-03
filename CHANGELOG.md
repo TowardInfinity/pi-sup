@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 — 2026-12-03
 
 The gate opened a supervisor dialog for every shell command, so supervisors spent their time on
 `ls` and `go test` (#4). Now only commands on a denylist reach them.
+
+### Breaking
+
+- **Bash commands off the denylist run without a dialog.** `--gate=ask-all` brings back a dialog
+  for every command. Every `powershell` command still asks.
+- **`wait` needs `--script`.**
+
+### Changes
 
 - **Denylist gate, the new default.** The daemon splits each gated command into parts (on `&&`,
   `||`, `;`, `|`, `&`, parentheses and newlines, not inside quotes, comments or heredoc bodies),
