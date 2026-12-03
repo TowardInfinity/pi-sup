@@ -49,29 +49,51 @@ Every `bash` and `powershell` tool call then opens a dialog. No other extension 
 
 **The denylist decides which commands reach the supervisor.** By default (`--gate=denylist`) the
 daemon answers a gate dialog with "Allow once" by itself unless some part of the command is on
-the denylist. It splits the command on `&&`, `||`, `;`, `|`, `&` and newlines, but not inside
-quotes or heredoc bodies, and checks each part on its own. A part asks when it is:
+the denylist. It splits the command on `&&`, `||`, `;`, `|`, `&`, parentheses and newlines (not
+inside quotes, comments or heredoc bodies), looks through wrappers (`env`, `nice`, `timeout`,
+`xargs`, `if`, `do`, `{`, …), and checks each part on its own. The list is short on purpose: only
+what cannot be undone from the repo, leaves the machine, or changes it outside the repo.
 
-- destructive: `rm -r`, `git push --force`, `git reset --hard`, `git clean`, `git rebase`,
-  `git filter-branch`/`filter-repo`, `git branch -D`;
-- publishing or remote: `git push`, `gh pr|issue|release|repo create/edit/merge/close/…`, `gh api`
-  with a method other than GET or with fields, `curl`/`wget` that send data or use a write method,
-  `ssh`, `scp`, `rsync`, `sftp`;
-- privilege or system: `sudo`, `su`, `doas`, `launchctl`, `defaults write`, `security`,
-  `systemctl`, `crontab`, `chmod`/`chown` on a path outside `--dir`;
-- an install: `brew install`, `npm|pnpm -g`, `pip install`, `uv tool install`, `cargo install`,
-  `go install`, or anything piped into a shell;
-- about secrets: a word matching `.env*`, `~/.ssh`, `~/.aws`, `*token*`, `*.pem`, `*keychain*`;
-- outside the worker: a `cd`, `>`, `>>` or `tee` target that resolves outside `--dir` (the system
-  temp dir and `/dev/*` are fine);
-- hard to judge: `eval`, `$(…)`, backticks, `bash -c`/`sh -c`, `python -c`, `node -e`, `perl -e`.
+| Category | Asks for |
+|---|---|
+| destroys work | rm -r of the repo, its .git, or outside it |
+| destroys work | git push --force |
+| destroys work | git reset --hard |
+| destroys work | git clean |
+| destroys work | git filter-branch, filter-repo |
+| leaves the machine | git push |
+| leaves the machine | gh create, edit, merge, close, comment; gh api writes |
+| leaves the machine | curl or wget sending data |
+| leaves the machine | ssh, scp, rsync, sftp |
+| changes the system | sudo, su, doas |
+| changes the system | launchctl, systemctl, crontab, security, osascript |
+| changes the system | defaults write |
+| changes the system | chmod or chown outside the repo |
+| installs software | anything piped into a shell or interpreter |
+| installs software | brew install |
+| installs software | npm, pnpm or yarn global install |
+| installs software | pipx install, uv tool install |
+| installs software | cargo install, go install |
+| writes outside the repo | tee outside the repo |
 
-The list lives in Go ([`internal/gate/deny.go`](internal/gate/deny.go)) and is tested there.
-`--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one regular expression per line,
-`#` comments) add patterns, matched against each part. A dialog that asks names its reason in
-`deny_rule`. Every command that ran without a dialog shows in `pi-sup watch` as
-`NAME auto ID COMMAND`. `--gate=ask-all` brings back a dialog for every command. "Allow for session"
-works in both modes.
+Three checks apply to every part as well. **Writes outside the repo:** a `>`, `>>` or `&>` target
+outside `--dir` (the system temp dir and `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/tty` are
+fine); `cd` itself never asks, but it moves where later relative paths land. **Reads a secret:** a
+word naming `.env*` (not `.env.example`), `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.netrc`,
+`.git-credentials`, `.npmrc`, `.pypirc`, `*.pem` or a keychain. **Hard to judge:** a command or
+subcommand name only the shell can expand (`$g push`, `git${IFS}push`, `g?t`), or `eval`/`sh -c`
+of computed text. The commands inside `$(…)`, backticks, `eval`, `sh -c`, `find -exec` and a
+heredoc fed to a shell are checked like any other.
+
+Left off on purpose: `git rebase`, `git branch -D` and `rm -r` inside the repo (undoable or
+local), and `python -c`, `node -e` (no worse than a script pi writes and runs).
+
+The table is `Rules` in [`internal/gate/deny.go`](internal/gate/deny.go); a test fails when this
+table and the code disagree. `--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one
+regular expression per line, `#` comments) add patterns, matched against each part. A dialog that
+asks names its reason in `deny_rule`, such as `leaves the machine: git push`. Every command that ran
+without a dialog shows in `pi-sup watch` as `NAME auto ID COMMAND`. `--gate=ask-all` brings back a
+dialog for every command. "Allow for session" works in both modes.
 
 A denylist cannot stop everything: a script pi writes with its `write` tool and then runs as
 `./x.sh` looks harmless. `start` prints a warning when pi does not appear to run under pi-sandbox.

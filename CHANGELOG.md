@@ -5,11 +5,14 @@
 The gate opened a supervisor dialog for every shell command, so supervisors spent their time on
 `ls` and `go test` (#4). Now only commands on a denylist reach them.
 
-- **Denylist gate, the new default.** The daemon splits each gated command on `&&`, `||`, `;`, `|`,
-  `&` and newlines (not inside quotes or heredoc bodies) and answers "Allow once" itself unless a
-  part is destructive, publishes, escalates privilege, installs, touches secrets, writes or `cd`s
-  outside `--dir`, or is hard to judge (`$(…)`, `eval`, `bash -c`, `python -c`, …). The list is Go
-  code in `internal/gate/deny.go`. A dialog that asks names its reason in `deny_rule`.
+- **Denylist gate, the new default.** The daemon splits each gated command into parts (on `&&`,
+  `||`, `;`, `|`, `&`, parentheses and newlines, not inside quotes, comments or heredoc bodies),
+  looks through wrappers such as `env`, `nice`, `xargs`, `if` and `{`, and answers "Allow once"
+  itself unless a part destroys work, leaves the machine, changes the system, installs software,
+  reads a secret, writes outside `--dir`, or names a command only the shell can expand. Commands
+  inside `$(…)`, `eval`, `sh -c`, `find -exec` and heredocs fed to a shell are checked too. The
+  list is the `Rules` table in `internal/gate/deny.go`, mirrored in the README by a test. A dialog
+  that asks names its reason in `deny_rule`.
 - **`--deny REGEX`** (repeatable) and a per-repo **`.pi-sup/deny`** file add patterns. A bad
   pattern fails `start`.
 - **`--gate=ask-all`** keeps the old behaviour: a dialog for every command.

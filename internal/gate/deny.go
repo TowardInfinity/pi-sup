@@ -31,15 +31,24 @@ type Denylist struct {
 // Check returns why the command needs a dialog, or "" when it may run without one. Each part of
 // a chained command is checked on its own; one match is enough.
 func (dl Denylist) Check(command string) string {
-	parts := Split(command)
+	return dl.check(command, 0)
+}
+
+// maxDepth bounds how far Check follows $(...), eval and sh -c into the commands they run.
+const maxDepth = 4
+
+func (dl Denylist) check(command string, depth int) string {
+	if depth > maxDepth {
+		return "hard to judge: commands nested too deep"
+	}
 	cwd := dl.Dir
-	for _, p := range parts {
+	for _, p := range Split(command) {
 		for _, re := range dl.Extra {
 			if re.MatchString(p.Text) {
 				return fmt.Sprintf("matches --deny %q", re.String())
 			}
 		}
-		if why := dl.checkPart(p, &cwd); why != "" {
+		if why := dl.checkPart(p, &cwd, depth); why != "" {
 			return why
 		}
 	}
@@ -52,8 +61,9 @@ type Part struct {
 	Text  string
 	Words []string
 	Ops   map[int]bool // indexes into Words that are redirection operators, not quoted text
-	Subst bool         // $(...), backticks or <(...) outside single quotes: the text is not the command
+	Inner []string     // the commands inside $(...), backticks, <(...) and >(...), checked like any other
 	Piped bool         // this part reads the previous part's output through |
+	Stdin []string     // heredoc bodies this part reads, which a shell or interpreter would run
 }
 
 // Split breaks a command into parts on &&, ||, ;, |, & and newlines, never inside single or
@@ -66,7 +76,7 @@ func Split(command string) []Part {
 		inWord  bool
 		text    strings.Builder
 		piped   bool
-		heredoc []string // delimiters whose bodies start at the next newline
+		heredoc []heredocAt // heredocs whose bodies start at the next newline
 		rs      = []rune(command)
 	)
 	endWord := func(op bool) {
@@ -86,10 +96,14 @@ func Split(command string) []Part {
 	endPart := func(nextPiped bool) {
 		endWord(false)
 		cur.Text = strings.TrimSpace(text.String())
-		cur.Piped = piped
-		if cur.Text != "" {
-			parts = append(parts, cur)
+		if cur.Text == "" {
+			// "a |\n b" and "a | (b)" still pipe into b.
+			piped = piped || nextPiped
+			cur = Part{Inner: cur.Inner}
+			return
 		}
+		cur.Piped = piped
+		parts = append(parts, cur)
 		cur, piped = Part{}, nextPiped
 		text.Reset()
 	}
@@ -126,7 +140,11 @@ func Split(command string) []Part {
 					continue
 				}
 				if rs[j] == '`' || (rs[j] == '$' && j+1 < len(rs) && rs[j+1] == '(') {
-					cur.Subst = true
+					inner, end := substitution(rs, j)
+					cur.Inner = append(cur.Inner, inner)
+					word.WriteString(string(rs[j : end+1]))
+					j = end + 1
+					continue
 				}
 				word.WriteRune(rs[j])
 				j++
@@ -134,20 +152,19 @@ func Split(command string) []Part {
 			inWord = true
 			text.WriteString(string(rs[i:min(j+1, len(rs))]))
 			i = j
-		case c == '`' || (c == '$' && next == '('):
-			cur.Subst = true
-			word.WriteRune(c)
+		case c == '`' || ((c == '$' || c == '<' || c == '>') && next == '('):
+			inner, end := substitution(rs, i)
+			cur.Inner = append(cur.Inner, inner)
+			word.WriteString(string(rs[i : end+1]))
 			inWord = true
-			text.WriteRune(c)
-		case (c == '<' || c == '>') && next == '(':
-			cur.Subst = true
-			word.WriteRune(c)
-			inWord = true
-			text.WriteRune(c)
+			text.WriteString(string(rs[i : end+1]))
+			i = end
 		case c == '\n':
 			endPart(false)
-			// Heredoc bodies are data, not commands: skip each up to its delimiter line.
-			for _, delim := range heredoc {
+			// A heredoc body is input, not a command line: it is kept with the part that reads
+			// it, and an unquoted body's substitutions run, so they are checked too.
+			for _, h := range heredoc {
+				var body []string
 				for i+1 < len(rs) {
 					end := i + 1
 					for end < len(rs) && rs[end] != '\n' {
@@ -155,14 +172,32 @@ func Split(command string) []Part {
 					}
 					line := string(rs[i+1 : end])
 					i = end
-					if strings.TrimLeft(line, "\t") == delim {
+					if strings.TrimLeft(line, "\t") == h.delim {
 						break
+					}
+					body = append(body, line)
+				}
+				if h.owner < len(parts) {
+					text := strings.Join(body, "\n")
+					parts[h.owner].Stdin = append(parts[h.owner].Stdin, text)
+					if !h.quoted {
+						parts[h.owner].Inner = append(parts[h.owner].Inner, substitutions(text)...)
 					}
 				}
 			}
 			heredoc = nil
 		case c == ';':
 			endPart(false)
+		case c == '#' && !inWord:
+			// A comment runs to the end of the line; a quote in it opens nothing.
+			for i+1 < len(rs) && rs[i+1] != '\n' {
+				i++
+			}
+		case c == '(' || c == ')':
+			endPart(false) // subshells, groups and case patterns: what is inside is a command
+		case c == '|' && next == '&':
+			i++
+			endPart(true)
 		case c == '|':
 			if next == '|' {
 				i++
@@ -223,8 +258,9 @@ func Split(command string) []Part {
 				for k < len(rs) && !strings.ContainsRune(" \t\n;&|<>", rs[k]) {
 					k++
 				}
-				if delim := strings.Trim(string(rs[j:k]), `'"`); delim != "" {
-					heredoc = append(heredoc, delim)
+				raw := string(rs[j:k])
+				if delim := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(raw); delim != "" {
+					heredoc = append(heredoc, heredocAt{delim: delim, quoted: delim != raw, owner: len(parts)})
 				}
 			}
 		case c == ' ' || c == '\t' || c == '\r':
@@ -240,6 +276,67 @@ func Split(command string) []Part {
 	return parts
 }
 
+type heredocAt struct {
+	delim  string
+	quoted bool // <<'EOF': the body is taken literally
+	owner  int  // index the reading part gets in parts
+}
+
+// substitutions returns the commands inside every $(...) and backtick substitution in text.
+func substitutions(text string) []string {
+	var out []string
+	rs := []rune(text)
+	for i := 0; i < len(rs); i++ {
+		switch {
+		case rs[i] == '\\':
+			i++
+		case rs[i] == '`' || rs[i] == '$' && i+1 < len(rs) && rs[i+1] == '(':
+			inner, end := substitution(rs, i)
+			out = append(out, inner)
+			i = end
+		}
+	}
+	return out
+}
+
+// substitution reads the $(...), <(...), >(...) or backtick substitution that starts at rs[i]:
+// the command inside, and the index of its closing character (the last one, if unclosed).
+func substitution(rs []rune, i int) (string, int) {
+	if rs[i] == '`' {
+		j := i + 1
+		for ; j < len(rs) && rs[j] != '`'; j++ {
+			if rs[j] == '\\' {
+				j++
+			}
+		}
+		j = min(j, len(rs)-1)
+		return string(rs[i+1 : max(j, i+1)]), j
+	}
+	depth := 0
+	for j := i + 1; j < len(rs); j++ {
+		switch rs[j] {
+		case '\\':
+			j++
+		case '\'':
+			for j++; j < len(rs) && rs[j] != '\''; j++ {
+			}
+		case '"':
+			for j++; j < len(rs) && rs[j] != '"'; j++ {
+				if rs[j] == '\\' {
+					j++
+				}
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return string(rs[i+2 : j]), j
+			}
+		}
+	}
+	return string(rs[min(i+2, len(rs)):]), len(rs) - 1
+}
+
 func isDigits(s string) bool {
 	if s == "" {
 		return false
@@ -253,9 +350,11 @@ func isDigits(s string) bool {
 }
 
 // checkPart applies the built-in rules to one part. cwd follows cd from part to part.
-func (dl Denylist) checkPart(p Part, cwd *string) string {
-	if p.Subst {
-		return "command substitution: $(...), backticks or <(...)"
+func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
+	for _, in := range p.Inner {
+		if why := dl.check(in, depth+1); why != "" {
+			return why
+		}
 	}
 	// Redirection targets first: they leave the argument list.
 	var args []string
@@ -277,75 +376,101 @@ func (dl Denylist) checkPart(p Part, cwd *string) string {
 			continue // 2>&1
 		case strings.Contains(w, "<") && !strings.Contains(w, ">"):
 			if secret(target) {
-				return "reads a secret: " + target
+				return string(ReadsSecrets) + ": " + target
 			}
 			continue
 		}
-		if why := dl.outside("writes to", target, *cwd); why != "" {
-			return why
+		if dl.outside(target, *cwd) {
+			return fmt.Sprintf("%s: > %s", WritesOutside, target)
 		}
 	}
 	for _, a := range args {
 		if secret(a) {
-			return "touches a secret: " + a
+			return string(ReadsSecrets) + ": " + a
 		}
 	}
-	args = stripPrefixes(args)
+	args, why := stripPrefixes(args)
+	if why != "" {
+		return string(HardToJudge) + ": " + why
+	}
 	if len(args) == 0 {
 		return ""
 	}
-	name := filepath.Base(args[0])
-	rest := args[1:]
-	if name == "cd" || name == "pushd" {
+	c := call{name: filepath.Base(args[0]), args: args[1:], piped: p.Piped, dl: dl, cwd: *cwd}
+	if computed(args[0]) {
+		return string(HardToJudge) + ": the command name is computed"
+	}
+	if sub := c.subcommand(); computed(sub) {
+		return string(HardToJudge) + ": the subcommand is computed"
+	}
+	for _, body := range p.Stdin {
+		if runsStdin(c) {
+			if why := dl.check(body, depth+1); why != "" {
+				return why
+			}
+		}
+	}
+	switch {
+	case c.name == "cd" || c.name == "pushd":
+		// cd alone changes nothing; it moves where later relative writes land.
 		target := "~"
-		if len(rest) > 0 {
-			target = rest[len(rest)-1]
+		if len(c.args) > 0 {
+			target = c.args[len(c.args)-1]
 		}
-		if why := dl.outside("cd to", target, *cwd); why != "" {
-			return why
+		*cwd = ""
+		if !strings.ContainsAny(target, "$`") && target != "-" {
+			*cwd = resolve(target, c.cwd)
 		}
-		*cwd = resolve(target, *cwd)
 		return ""
-	}
-	if name == "tee" {
-		for _, a := range rest {
-			if !strings.HasPrefix(a, "-") {
-				if why := dl.outside("tee to", a, *cwd); why != "" {
-					return why
-				}
+	case c.name == "eval":
+		return dl.inner(strings.Join(c.args, " "), depth)
+	case isShell(c.name) && flag(c.args, "c"):
+		if ops := nonFlags(c.args); len(ops) > 0 {
+			return dl.inner(ops[0], depth)
+		}
+		return ""
+	case c.name == "find":
+		// -exec and friends run a command per file: check it as one.
+		for i := 0; i < len(c.args); i++ {
+			if !contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, c.args[i]) {
+				continue
 			}
+			j := i + 1
+			for j < len(c.args) && c.args[j] != ";" && c.args[j] != "+" {
+				j++
+			}
+			if why := dl.check(strings.Join(c.args[i+1:j], " "), depth+1); why != "" {
+				return why
+			}
+			i = j
 		}
 	}
-	if name == "chmod" || name == "chown" || name == "chgrp" {
-		ops := nonFlags(rest)
-		if len(ops) > 1 {
-			for _, a := range ops[1:] {
-				if why := dl.outside(name+" on", a, *cwd); why != "" {
-					return why
-				}
-			}
-		}
-	}
-	if isShell(name) && p.Piped && len(nonFlags(rest)) == 0 {
-		return "piped into a shell"
-	}
-	for _, r := range rules {
-		if r.hit(name, rest) {
-			return r.name
+	for _, r := range Rules {
+		if r.Match(c) {
+			return string(r.Category) + ": " + r.Name
 		}
 	}
 	return ""
 }
 
-// outside says why a path is out of bounds, or "" when it resolves inside the worker's dir, the
-// system temp dir or a /dev stream.
-func (dl Denylist) outside(what, target, cwd string) string {
+// inner checks the command text that eval or sh -c runs. Text that is still computed when it
+// runs ($X, $(...)) cannot be read ahead of time.
+func (dl Denylist) inner(command string, depth int) string {
+	if strings.ContainsAny(command, "$`") {
+		return string(HardToJudge) + ": runs computed text"
+	}
+	return dl.check(command, depth+1)
+}
+
+// outside reports whether a path lands outside the worker's dir, the system temp dir and /dev.
+// A path pi-sup cannot resolve ($X, a relative path after cd $X) counts as outside.
+func (dl Denylist) outside(target, cwd string) bool {
 	if strings.ContainsAny(target, "$`") || target == "-" {
-		return fmt.Sprintf("%s %s: a path pi-sup cannot resolve", what, target)
+		return true
 	}
 	p := resolve(target, cwd)
-	if strings.HasPrefix(p, "/dev/") {
-		return ""
+	if devStream.MatchString(p) {
+		return false
 	}
 	roots := []string{os.TempDir(), "/tmp", "/private/tmp", "/var/tmp"}
 	if dl.Dir != "" {
@@ -353,15 +478,20 @@ func (dl Denylist) outside(what, target, cwd string) string {
 	}
 	for _, r := range roots {
 		if inside(r, p) {
-			return ""
+			return false
 		}
 	}
-	return fmt.Sprintf("%s %s, outside the worker's dir", what, target)
+	return true
 }
 
+var devStream = regexp.MustCompile(`^/dev/(null|stdout|stderr|stdin|tty|fd/\d+)$`)
+
 // resolve turns a shell path into an absolute, clean one: ~ is home, a relative path starts at
-// cwd.
+// cwd. It returns "" for what it cannot place (~user, or a relative path with no cwd).
 func resolve(p, cwd string) string {
+	if strings.HasPrefix(p, "~") && p != "~" && !strings.HasPrefix(p, "~/") {
+		return "" // ~user
+	}
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		home, _ := os.UserHomeDir()
 		p = home + p[1:]
@@ -408,39 +538,126 @@ func realpath(p string) string {
 	}
 }
 
-var secretRe = regexp.MustCompile(`(?i)(^|/)\.env([.\w-]*)$|(^|/)\.env[.\w-]*/|(^|/)(\.ssh|\.aws|\.gnupg)(/|$)|token|\.pem$|keychain`)
+var (
+	secretRe  = regexp.MustCompile(`(?i)(^|[/:=])\.env([.\w-]*)$|(^|[/:=])\.env[.\w-]*/|(^|[/:=~])(\.ssh|\.aws|\.gnupg|\.kube)(/|$)|(^|[/:=])(\.netrc|\.git-credentials|\.npmrc|\.pypirc)$|\.pem$|keychain`)
+	exampleRe = regexp.MustCompile(`(?i)\.(example|sample|template|dist)$`)
+)
 
-// secret reports whether a word names a file of credentials.
+// secret reports whether a word names a file of credentials. .env.example and the like are not.
 func secret(w string) bool {
-	return secretRe.MatchString(strings.TrimLeft(w, "<>&0123456789"))
-}
-
-// stripPrefixes drops what runs the real command: VAR=value assignments, env, command, nohup,
-// time, nice, exec, timeout N, xargs and their flags.
-func stripPrefixes(args []string) []string {
-	for len(args) > 0 {
-		a := args[0]
-		switch {
-		case strings.Contains(a, "=") && !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "="):
-			args = args[1:]
-		case a == "env" || a == "command" || a == "builtin" || a == "nohup" || a == "time" || a == "exec" || a == "nice" || a == "xargs":
-			args = args[1:]
-			for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-				args = args[1:]
-			}
-		case a == "timeout":
-			args = args[1:]
-			for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-				args = args[1:]
-			}
-			if len(args) > 0 {
-				args = args[1:] // the duration
-			}
-		default:
-			return args
+	w = strings.TrimLeft(w, "<>&0123456789")
+	if exampleRe.MatchString(w) {
+		return false
+	}
+	if secretRe.MatchString(w) {
+		return true
+	}
+	// A glob that would expand to .env: cat .env*, cat .en?
+	if strings.ContainsAny(w, "*?[") {
+		if ok, _ := filepath.Match(filepath.Base(w), ".env"); ok {
+			return true
 		}
 	}
-	return args
+	return false
+}
+
+// wrappers run the command that follows them. Each maps to its options that take a value in
+// the next word, so "nice -n 5 git push" is git push.
+var wrappers = map[string][]string{
+	"env":        {"-u", "--unset", "-C", "--chdir"},
+	"command":    nil,
+	"builtin":    nil,
+	"nohup":      nil,
+	"exec":       {"-a"},
+	"time":       {"-o", "-f", "--output", "--format"},
+	"nice":       {"-n", "--adjustment"},
+	"timeout":    {"-s", "--signal", "-k", "--kill-after"},
+	"xargs":      {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-lines", "--max-chars", "--eof"},
+	"stdbuf":     {"-i", "-o", "-e", "--input", "--output", "--error"},
+	"caffeinate": {"-t", "-w"},
+	"ionice":     {"-c", "-n", "-p", "--class", "--classdata", "--pid"},
+	"setsid":     nil,
+	"unbuffer":   nil,
+	"xcrun":      {"--sdk", "--toolchain"},
+	"!":          nil, "{": nil, "if": nil, "then": nil, "else": nil, "elif": nil,
+	"while": nil, "until": nil, "do": nil,
+}
+
+// stripPrefixes drops VAR=value assignments, shell keywords and wrappers (with their options)
+// from the front of a command, leaving the command that runs. It says why when it cannot.
+func stripPrefixes(args []string) ([]string, string) {
+	for len(args) > 0 {
+		a := args[0]
+		name := filepath.Base(a)
+		if strings.Contains(a, "=") && !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "=") {
+			args = args[1:]
+			continue
+		}
+		valued, ok := wrappers[name]
+		if !ok {
+			return args, ""
+		}
+		args = args[1:]
+		for len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
+			f := args[0]
+			if name == "env" && (f == "-S" || strings.HasPrefix(f, "--split-string") || strings.HasPrefix(f, "-S")) {
+				return nil, "env -S splits a string into a command"
+			}
+			args = args[1:]
+			if f == "--" {
+				break
+			}
+			if contains(valued, f) && len(args) > 0 {
+				args = args[1:]
+			}
+		}
+		if name == "env" {
+			for len(args) > 0 && strings.Contains(args[0], "=") {
+				args = args[1:]
+			}
+		}
+		if name == "timeout" && len(args) > 0 {
+			args = args[1:] // the duration
+		}
+	}
+	return args, ""
+}
+
+// computed reports whether a word is only known when the shell expands it.
+func computed(w string) bool {
+	return strings.ContainsAny(w, "$`*?[")
+}
+
+// subcommand returns the first operand of a command that has subcommands (git push, gh pr,
+// brew install), or "".
+func (c call) subcommand() string {
+	switch c.name {
+	case "git":
+		s, _ := gitSub(c.args)
+		return s
+	case "gh":
+		if a := ghArgs(c.args); len(a) > 0 {
+			return a[0]
+		}
+	case "brew", "npm", "pnpm", "yarn", "cargo", "go", "uv", "pipx", "defaults", "launchctl", "systemctl":
+		if ops := nonFlags(c.args); len(ops) > 0 {
+			return ops[0]
+		}
+	}
+	return ""
+}
+
+// runsStdin reports whether a command runs what it reads on stdin as code: a shell or an
+// interpreter given no script, or given - or -s.
+func runsStdin(c call) bool {
+	ops := nonFlags(c.args)
+	switch {
+	case isShell(c.name):
+		return len(ops) == 0 || flag(c.args, "s")
+	case strings.HasPrefix(c.name, "python") || contains([]string{"node", "ruby", "perl", "php", "osascript"}, c.name):
+		return len(ops) == 0 || ops[0] == "-" || contains(c.args, "-")
+	}
+	return false
 }
 
 func nonFlags(args []string) []string {
@@ -455,7 +672,7 @@ func nonFlags(args []string) []string {
 
 func isShell(name string) bool {
 	switch name {
-	case "sh", "bash", "zsh", "dash", "ksh", "fish":
+	case "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh":
 		return true
 	}
 	return false
@@ -526,42 +743,84 @@ func gitSub(args []string) (string, []string) {
 	return "", nil
 }
 
-type rule struct {
-	name string
-	hit  func(name string, args []string) bool
+// Category is why a rule asks. Every rule names one, and a dialog's deny_rule starts with it.
+type Category string
+
+const (
+	DestroysWork  Category = "destroys work"
+	LeavesMachine Category = "leaves the machine"
+	ChangesSystem Category = "changes the system"
+	Installs      Category = "installs software"
+	ReadsSecrets  Category = "reads a secret"
+	WritesOutside Category = "writes outside the repo"
+	HardToJudge   Category = "hard to judge"
+)
+
+// Rule is one entry of the built-in denylist.
+type Rule struct {
+	Category Category
+	Name     string
+	Match    func(c call) bool
 }
 
-func is(names ...string) func(string, []string) bool {
-	return func(name string, _ []string) bool { return contains(names, name) }
+// call is one simple command: its name (path stripped), its arguments, and where it runs.
+type call struct {
+	name  string
+	args  []string
+	piped bool // reads the previous part's output
+	dl    Denylist
+	cwd   string
 }
 
-// rules is the built-in denylist: a part that matches any one opens a dialog. Order only
-// decides which reason is shown.
-var rules = []rule{
-	// destructive
-	{"rm -r", func(n string, a []string) bool { return n == "rm" && flag(a, "rR", "--recursive") }},
-	{"git push --force", func(n string, a []string) bool {
-		s, r := gitSub(a)
-		return n == "git" && s == "push" && (flag(r, "f", "--force", "--force-with-lease", "--mirror", "--delete") || anyPrefix(r, "+"))
+// sub returns git's subcommand and its arguments when c is git, else "".
+func (c call) sub() (string, []string) {
+	if c.name != "git" {
+		return "", nil
+	}
+	return gitSub(c.args)
+}
+
+// Rules is the built-in denylist: only what cannot be undone from the repo, leaves the machine,
+// or changes it outside the repo. Redirections, secret paths and nested commands are checked by
+// Check itself, under the same categories. Order only decides which reason is shown.
+var Rules = []Rule{
+	{DestroysWork, "rm -r of the repo, its .git, or outside it", func(c call) bool {
+		if c.name != "rm" || !flag(c.args, "rR", "--recursive") {
+			return false
+		}
+		targets := nonFlags(c.args)
+		if len(targets) == 0 {
+			return true // from xargs or a glob pi-sup cannot see
+		}
+		for _, t := range targets {
+			p := resolve(t, c.cwd)
+			if c.dl.outside(t, c.cwd) || filepath.Base(p) == ".git" || c.dl.Dir != "" && inside(p, c.dl.Dir) {
+				return true
+			}
+		}
+		return false
 	}},
-	{"git reset --hard", func(n string, a []string) bool {
-		s, r := gitSub(a)
-		return n == "git" && s == "reset" && flag(r, "", "--hard")
+	{DestroysWork, "git push --force", func(c call) bool {
+		s, r := c.sub()
+		return s == "push" && (flag(r, "f", "--force", "--force-with-lease", "--mirror", "--delete") || anyPrefix(r, "+"))
 	}},
-	{"git clean", gitIs("clean")},
-	{"git rebase", gitIs("rebase")},
-	{"git filter-branch/filter-repo", func(n string, a []string) bool {
-		s, _ := gitSub(a)
-		return n == "git-filter-repo" || n == "git" && (s == "filter-branch" || s == "filter-repo")
+	{DestroysWork, "git reset --hard", func(c call) bool {
+		s, r := c.sub()
+		return s == "reset" && flag(r, "", "--hard")
 	}},
-	{"git branch -D", func(n string, a []string) bool {
-		s, r := gitSub(a)
-		return n == "git" && s == "branch" && (flag(r, "D") || flag(r, "d") && flag(r, "f", "--force"))
+	{DestroysWork, "git clean", func(c call) bool { s, _ := c.sub(); return s == "clean" }},
+	{DestroysWork, "git filter-branch, filter-repo", func(c call) bool {
+		s, _ := c.sub()
+		return c.name == "git-filter-repo" || s == "filter-branch" || s == "filter-repo"
 	}},
-	// publish or remote
-	{"git push", gitIs("push")},
-	{"gh write", func(n string, a []string) bool {
-		if n != "gh" || len(a) < 1 {
+
+	{LeavesMachine, "git push", func(c call) bool { s, _ := c.sub(); return s == "push" }},
+	{LeavesMachine, "gh create, edit, merge, close, comment; gh api writes", func(c call) bool {
+		if c.name != "gh" {
+			return false
+		}
+		a := ghArgs(c.args)
+		if len(a) < 1 {
 			return false
 		}
 		if a[0] == "api" {
@@ -572,72 +831,96 @@ var rules = []rule{
 			}
 			return flag(a[1:], "fF", "--field", "--raw-field", "--input")
 		}
-		writes := []string{"create", "edit", "merge", "close", "reopen", "delete", "comment", "review", "ready", "lock", "upload"}
-		return len(a) >= 2 && contains([]string{"pr", "issue", "release", "repo"}, a[0]) && contains(writes, a[1])
+		writes := []string{"create", "edit", "merge", "close", "reopen", "delete", "comment", "review", "ready", "lock", "unlock",
+			"upload", "set", "remove", "run", "rerun", "cancel", "enable", "disable", "transfer", "archive", "rename", "sync", "fork", "install"}
+		groups := []string{"pr", "issue", "release", "repo", "gist", "label", "secret", "variable", "workflow", "run", "cache", "ruleset", "project", "extension"}
+		return len(a) >= 2 && contains(groups, a[0]) && contains(writes, a[1])
 	}},
-	{"curl/wget upload", func(n string, a []string) bool {
-		switch n {
+	{LeavesMachine, "curl or wget sending data", func(c call) bool {
+		switch c.name {
 		case "curl":
-			for _, m := range flagValue(a, "-X", "--request") {
-				if strings.ToUpper(m) != "GET" && strings.ToUpper(m) != "HEAD" {
+			for _, m := range flagValue(c.args, "-X", "--request") {
+				if !strings.EqualFold(m, "GET") && !strings.EqualFold(m, "HEAD") {
 					return true
 				}
 			}
-			return flag(a, "dTF", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--upload-file", "--form", "--form-string")
+			return flag(c.args, "dTF", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--upload-file", "--form", "--form-string")
 		case "wget":
-			return flag(a, "", "--post-data", "--post-file", "--method", "--body-data", "--body-file")
+			return flag(c.args, "", "--post-data", "--post-file", "--method", "--body-data", "--body-file")
 		}
 		return false
 	}},
-	{"ssh, scp, rsync", is("ssh", "scp", "rsync", "sftp")},
-	// privilege and system
-	{"sudo or su", is("sudo", "su", "doas")},
-	{"launchctl", is("launchctl")},
-	{"defaults write", func(n string, a []string) bool {
-		return n == "defaults" && len(a) > 0 && contains([]string{"write", "delete", "import", "rename"}, a[0])
+	{LeavesMachine, "ssh, scp, rsync, sftp", is("ssh", "scp", "rsync", "sftp")},
+
+	{ChangesSystem, "sudo, su, doas", is("sudo", "su", "doas")},
+	{ChangesSystem, "launchctl, systemctl, crontab, security, osascript", is("launchctl", "systemctl", "crontab", "security", "osascript")},
+	{ChangesSystem, "defaults write", func(c call) bool {
+		return c.name == "defaults" && contains([]string{"write", "delete", "import", "rename"}, c.subcommand())
 	}},
-	{"security", is("security")},
-	{"systemctl", is("systemctl")},
-	{"crontab", is("crontab")},
-	// installs
-	{"brew install", func(n string, a []string) bool {
-		return n == "brew" && len(a) > 0 && contains([]string{"install", "reinstall", "upgrade", "tap", "uninstall"}, a[0])
-	}},
-	{"global npm/pnpm/yarn install", func(n string, a []string) bool {
-		return (n == "npm" || n == "pnpm") && flag(a, "g", "--global") || n == "yarn" && len(a) > 0 && a[0] == "global"
-	}},
-	{"pip/uv tool install", func(n string, a []string) bool {
-		switch n {
-		case "pip", "pip3", "pipx":
-			return len(a) > 0 && a[0] == "install"
-		case "uv":
-			return len(a) > 1 && a[0] == "tool" && a[1] == "install" || len(a) > 1 && a[0] == "pip" && a[1] == "install" && flag(a, "", "--system")
+	{ChangesSystem, "chmod or chown outside the repo", func(c call) bool {
+		if c.name != "chmod" && c.name != "chown" && c.name != "chgrp" {
+			return false
+		}
+		// Options are -R -f -v -h -H -L -P; anything else, -x included, is the mode, owner or a path.
+		var ops []string
+		for _, a := range c.args {
+			if strings.HasPrefix(a, "--") || len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "RfvhHLPc") == "" {
+				continue
+			}
+			ops = append(ops, a)
+		}
+		for i := 1; i < len(ops); i++ {
+			if c.dl.outside(ops[i], c.cwd) {
+				return true
+			}
 		}
 		return false
 	}},
-	{"cargo install", func(n string, a []string) bool { return n == "cargo" && len(a) > 0 && a[0] == "install" }},
-	{"go install", func(n string, a []string) bool { return n == "go" && len(a) > 0 && a[0] == "install" }},
-	// hard to judge: the command text is not what runs
-	{"eval", is("eval")},
-	{"shell -c", func(n string, a []string) bool { return isShell(n) && flag(a, "c") }},
-	{"interpreter -c/-e", func(n string, a []string) bool {
-		switch {
-		case strings.HasPrefix(n, "python"):
-			return flag(a, "c")
-		case n == "node" || n == "deno" || n == "bun":
-			return flag(a, "ep", "--eval", "--print")
-		case n == "perl" || n == "ruby":
-			return flag(a, "eE")
+
+	{Installs, "anything piped into a shell or interpreter", func(c call) bool {
+		return c.piped && runsStdin(c)
+	}},
+	{Installs, "brew install", func(c call) bool {
+		return c.name == "brew" && len(c.args) > 0 && contains([]string{"install", "reinstall", "upgrade", "tap", "uninstall"}, c.args[0])
+	}},
+	{Installs, "npm, pnpm or yarn global install", func(c call) bool {
+		return (c.name == "npm" || c.name == "pnpm") && (flag(c.args, "g", "--global") || contains(c.args, "--location=global")) || c.name == "yarn" && c.subcommand() == "global"
+	}},
+	{Installs, "pipx install, uv tool install", func(c call) bool {
+		a := c.args
+		return c.name == "pipx" && len(a) > 0 && a[0] == "install" || c.name == "uv" && len(a) > 1 && a[0] == "tool" && a[1] == "install"
+	}},
+	{Installs, "cargo install, go install", func(c call) bool {
+		return (c.name == "cargo" || c.name == "go") && len(c.args) > 0 && c.args[0] == "install"
+	}},
+
+	{WritesOutside, "tee outside the repo", func(c call) bool {
+		if c.name != "tee" {
+			return false
+		}
+		for _, a := range nonFlags(c.args) {
+			if c.dl.outside(a, c.cwd) {
+				return true
+			}
 		}
 		return false
 	}},
 }
 
-func gitIs(sub string) func(string, []string) bool {
-	return func(n string, a []string) bool {
-		s, _ := gitSub(a)
-		return n == "git" && s == sub
+// ghArgs drops gh's global options (-R OWNER/REPO, --repo, --hostname) from the front.
+func ghArgs(args []string) []string {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		f := args[0]
+		args = args[1:]
+		if (f == "-R" || f == "--repo" || f == "--hostname") && len(args) > 0 {
+			args = args[1:]
+		}
 	}
+	return args
+}
+
+func is(names ...string) func(call) bool {
+	return func(c call) bool { return contains(names, c.name) }
 }
 
 func anyPrefix(args []string, p string) bool {
