@@ -23,7 +23,9 @@ type watchEvent struct {
 	Event   string         `json:"event"` // dialog | auto | stale | idle | exited | started | unresponsive | responsive | gone
 	Dialog  *daemon.Dialog `json:"dialog,omitempty"`
 	Repeats *commit        `json:"repeats_commit,omitempty"`
-	Reason  string         `json:"reason,omitempty"` // why a gone daemon shut down, from its log
+	// RepeatsUnknown: git was too slow to tell whether the dialog's commit repeats one.
+	RepeatsUnknown bool   `json:"repeats_unknown,omitempty"`
+	Reason         string `json:"reason,omitempty"` // why a gone daemon shut down, from its log
 }
 
 // pollResult is what one status call found.
@@ -41,8 +43,8 @@ type sessionSnap struct {
 	Result pollResult
 	Status daemon.Status // only when Result is pollUp
 	// Found by the poller, so git and log reads never hold up another session's lines.
-	Repeats map[string]*commit // pending dialog id -> the branch commit it would commit again
-	Reason  string             // when Result is pollGone: the session log's shutdown reason
+	Repeats map[string]repeatCheck // pending dialog id -> the branch commit it would commit again
+	Reason  string                 // when Result is pollGone: the session log's shutdown reason
 }
 
 // fleet remembers what `watch --all` has reported, so each dialog prints once and each state
@@ -126,7 +128,7 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 		key := s.Name + "/" + dg.ID
 		if !fl.seen[key] {
 			fl.seen[key] = true
-			out = append(out, watchEvent{Name: s.Name, Event: "dialog", Dialog: &dg, Repeats: s.Repeats[dg.ID]})
+			out = append(out, watchEvent{Name: s.Name, Event: "dialog", Dialog: &dg, Repeats: s.Repeats[dg.ID].commit, RepeatsUnknown: s.Repeats[dg.ID].unknown})
 		}
 		// A dialog nobody answered is a worker blocked on a supervisor who is away, so it is
 		// reported once more: the line an --exec hook turns into a push to the owner.
@@ -220,14 +222,14 @@ func watchAll(names []string, f flags) error {
 // pollLoop polls one session until its daemon is gone, then returns; the main loop starts a new
 // one if the name comes back.
 func pollLoop(name string, interval time.Duration, results chan<- sessionSnap) {
-	checked := map[string]*commit{} // dialog id -> repeats, so git runs once per dialog
+	checked := map[string]repeatCheck{} // dialog id -> repeats, so git runs once per dialog
 	for {
 		s := pollSession(name)
 		switch s.Result {
 		case pollGone:
 			s.Reason = shutdownReason(name)
 		case pollUp:
-			s.Repeats = map[string]*commit{}
+			s.Repeats = map[string]repeatCheck{}
 			for _, dg := range s.Status.Pending {
 				c, ok := checked[dg.ID]
 				if !ok {
@@ -294,16 +296,27 @@ func shutdownReason(name string) string {
 	return strings.TrimSpace(line)
 }
 
+// repeatCheck is what dialogRepeats found: the commit a dialog would repeat, or that git was
+// too slow to tell.
+type repeatCheck struct {
+	commit  *commit
+	unknown bool
+}
+
 // dialogRepeats runs git only for a dialog that commits, so polling stays cheap.
-func dialogRepeats(dir string, dg daemon.Dialog) *commit {
+func dialogRepeats(dir string, dg daemon.Dialog) repeatCheck {
 	command := dg.Title + "\n" + dg.Message
 	if _, ok := commitSubject(command); !ok {
-		return nil
+		return repeatCheck{}
 	}
-	if c, ok := repeatsCommit(command, branchCommits(dir)); ok {
-		return &c
+	cs, known := branchCommits(dir)
+	if !known {
+		return repeatCheck{unknown: true}
 	}
-	return nil
+	if c, ok := repeatsCommit(command, cs); ok {
+		return repeatCheck{commit: &c}
+	}
+	return repeatCheck{}
 }
 
 // watchEventLine renders an event as one line: "NAME EVENT [details]".
@@ -332,6 +345,9 @@ func watchEventLine(ev watchEvent, now time.Time) string {
 	}
 	if ev.Repeats != nil {
 		line += fmt.Sprintf(" [repeats commit %s %q]", ev.Repeats.Hash, ev.Repeats.Subject)
+	}
+	if ev.RepeatsUnknown {
+		line += " [repeats: unknown, git too slow]"
 	}
 	return line
 }

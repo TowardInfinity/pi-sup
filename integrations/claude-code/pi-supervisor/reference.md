@@ -109,6 +109,9 @@ pi-sup log -n 40 --name N      # tool commands, errors, dialog titles
 To narrow a worker that is waiting on a dialog, answer that dialog with `deny --reason "TEXT"`:
 pi reads the reason at once, while a `steer` waits until the dialog is answered.
 
+When git is too slow to list the branch's commits, `status` says so in `warnings` and `watch`
+marks the dialog `[repeats: unknown, git too slow]`: check the branch log yourself.
+
 `status` warns when a pending commit repeats a topic the branch already has. This is how a worker
 that lost track after a context turn redoes finished work. Unless the redo was asked for, deny it
 and point pi at the earlier commit.

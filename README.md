@@ -290,7 +290,7 @@ commands. Wiring for the common ones ships here:
   sure one `watch` is running. A restarted or compacted supervisor forgets its watch; a
   SessionStart hook reminds it when workers run under the session's folder:
   ```json
-  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
+  "SessionStart": [{"hooks": [{"type": "command", "timeout": 15,
     "command": "command -v pi-sup >/dev/null && pi-sup hook session-start || true"}]}]
   ```
   On Windows the command is

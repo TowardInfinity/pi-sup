@@ -64,13 +64,14 @@ func cmdSkill(args []string) error {
 // sessionStartHook is the settings.json entry for `pi-sup hook session-start`. pi-sup prints it
 // rather than writing it: settings.json is the owner's file, often a link into a dotfiles repo.
 // The POSIX form fails under cmd.exe, so Windows gets one that hands the check to Windows
-// PowerShell, which every Windows 10 and 11 machine has and any shell can start.
+// PowerShell, which every Windows 10 and 11 machine has and any shell can start. The timeout
+// leaves room for a slow process start: two of them took over 6 s on a scanned Windows machine.
 func sessionStartHook(goos string) string {
 	command := `command -v pi-sup >/dev/null && pi-sup hook session-start || true`
 	if goos == "windows" {
 		command = `powershell -NoProfile -Command \"if (Get-Command pi-sup -ErrorAction SilentlyContinue) { pi-sup hook session-start }\"`
 	}
-	return `  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
+	return `  "SessionStart": [{"hooks": [{"type": "command", "timeout": 15,
     "command": "` + command + `"}]}]`
 }
 
