@@ -32,7 +32,16 @@ With the full config, pi's sub-agents (pi-subagents) run without pi-sup's gate, 
 are not asked about, and a second permission extension adds dialogs of its own. Say so before
 you use it.
 
+Right after a start, make sure **one** `pi-sup watch --all` runs for this supervising session
+(next section). `start` prints the same reminder as `next`.
+
 ## First move in a session
+
+**Supervise with one `pi-sup watch --all`, streamed with the Monitor tool, never a `wait` loop.**
+If this session has none running, start it before anything else; one covers every session,
+including ones started later. Re-arming `pi-sup wait --until dialog` after every answer is the
+old pattern: it misses other workers' dialogs, idles and crashes in between. A session that was
+already supervising with `wait` switches over now.
 
 ```
 pi-sup status            # state, model, session id, pid; pending_dialogs is what pi is waiting on
