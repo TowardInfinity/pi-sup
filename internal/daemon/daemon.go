@@ -120,6 +120,7 @@ type Daemon struct {
 	// set. A run that ends with no reply (an error, a stop) leaves them apart, so the reply is
 	// not mistaken for this prompt's.
 	promptSeq, lastTextSeq uint64
+	lastRead               bool // lastText was handed out by last since it was set
 	dialogs                map[string]*Dialog
 	deny                   *gate.Denylist // nil in ask-all mode: every gate dialog goes to the supervisor
 	answered               int
@@ -434,6 +435,7 @@ func (d *Daemon) handle(rec rpc.Record) {
 			if t := textOf(msg); strings.TrimSpace(t) != "" {
 				d.lastText = boundText(t)
 				d.lastTextSeq = d.promptSeq
+				d.lastRead = false
 			}
 		}
 	}
@@ -1151,9 +1153,21 @@ func (d *Daemon) LastAssistantText() string {
 	return d.lastText
 }
 
-// LastReply is LastAssistantText and whether pi wrote it after the newest prompt.
+// UnreadReply returns pi's newest reply when last has not handed it out yet, else "".
+func (d *Daemon) UnreadReply() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lastRead {
+		return ""
+	}
+	return strings.TrimSpace(d.lastText)
+}
+
+// LastReply is LastAssistantText and whether pi wrote it after the newest prompt. It marks the
+// reply read.
 func (d *Daemon) LastReply() (text string, current bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.lastRead = true
 	return d.lastText, d.lastText != "" && d.lastTextSeq == d.promptSeq
 }

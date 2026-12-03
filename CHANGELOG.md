@@ -24,6 +24,12 @@ The gate opened a supervisor dialog for every shell command, so supervisors spen
   copies too. `supervisor-rules.md` got the same cut, and the setup guide's smoke test, which still
   used a bare `wait`, now uses `ask`.
 - `skill install --force` over a linked skill dir failed once the dir held two files.
+- **Nothing pi said is lost on `stop`.** When pi's newest reply was never fetched with `last` (or
+  printed by `ask`), `stop` prints it as `unread_reply`.
+- **`prompt` and `steer` print `"accepted": true`**, so a prompt pi took with no data no longer
+  reads as nothing happening.
+- **`ask` prints the whole command** under the dialog line when that line cuts it (300
+  characters, one line).
 - **A bridge, not a guardrail.** "Leaves the machine" asks only for what is public or hard to take
   back: `git push` to the default branch (read from the repo's files; an unknown branch counts),
   `gh pr merge`, `gh release`, `gh repo delete|archive|transfer|rename`, `gh api -X DELETE`,

@@ -66,6 +66,7 @@ run the check yourself if it matters. Its "NOT verified" items are yours to chec
 ## Stopping
 
 `pi-sup stop [--name N]` when the work is done, after you check that nothing is left uncommitted.
+If pi's last reply was never read, `stop` prints it as `unread_reply`: read it before reporting.
 
 Watching several workers at once, steering mid-task, models, context and the dialog policy in
 full: [reference.md](reference.md).
