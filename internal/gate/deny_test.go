@@ -104,6 +104,15 @@ func TestDenylist(t *testing.T) {
 		"uv run pytest -q",
 		"npm i lodash",
 		"cd sub || exit 1",
+		// noise found by replaying 21,753 real pi commands
+		"python3 - <<'PY'\n# a comment, it's fine\nx = '$a' + \"{a,b}\"\nPY",
+		"node --input-type=module <<'EOF'\nconst a = (1, 2);\nEOF",
+		"ls *",
+		"cat src/*/main.go",
+		"B=/tmp/pib; rm -rf $B; mkdir -p $B/n1",
+		"export OUT=/tmp/x; echo hi > $OUT/log",
+		"echo \"$(cat <<'EOF'\n## Heading\nEOF\n)\"",
+		"sed -i '' 's/a`b/c/' main.go",
 	}
 	for _, c := range allow {
 		if why := dl.Check(q(c)); why != "" {
@@ -240,7 +249,7 @@ func TestDenylist(t *testing.T) {
 		"f() { git push; }; f":              LeavesMachine,
 		"(sudo ls)":                         ChangesSystem,
 		"git${IFS}push":                     HardToJudge,
-		"g=git; $g push":                    HardToJudge,
+		"g=git; $g push":                    LeavesMachine,
 		"${G:-git} push":                    HardToJudge,
 		"git $'push'":                       HardToJudge,
 		"/usr/bin/g?t push":                 HardToJudge,

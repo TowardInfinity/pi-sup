@@ -43,7 +43,9 @@ func (dl Denylist) check(command string, depth int) string {
 		return "hard to judge: commands nested too deep"
 	}
 	cwd := dl.Dir
+	vars := map[string]string{} // NAME=literal set earlier in this command
 	for _, p := range Split(command) {
+		p.Words = expandVars(p.Words, vars)
 		for _, re := range dl.Extra {
 			if re.MatchString(p.Text) {
 				return fmt.Sprintf("matches --deny %q", re.String())
@@ -52,8 +54,45 @@ func (dl Denylist) check(command string, depth int) string {
 		if why := dl.checkPart(p, &cwd, depth); why != "" {
 			return why
 		}
+		noteAssignments(p.Words, vars)
 	}
 	return ""
+}
+
+var assignRe = regexp.MustCompile(`^([A-Za-z_]\w*)=(.*)$`)
+
+// noteAssignments records the plain assignments of a part (B=/tmp/x, export B=/tmp/x) so later
+// parts read $B as its value. A value that is itself computed is forgotten, not guessed.
+func noteAssignments(words []string, vars map[string]string) {
+	if len(words) > 0 && (words[0] == "export" || words[0] == "local" || words[0] == "readonly") {
+		words = words[1:]
+	}
+	for _, w := range words {
+		m := assignRe.FindStringSubmatch(w)
+		if m == nil {
+			return // a command follows: VAR=x cmd sets VAR for cmd only
+		}
+		if strings.ContainsAny(m[2], "$`") {
+			delete(vars, m[1])
+		} else {
+			vars[m[1]] = m[2]
+		}
+	}
+}
+
+func expandVars(words []string, vars map[string]string) []string {
+	if len(vars) == 0 {
+		return words
+	}
+	out := make([]string, len(words))
+	for i, w := range words {
+		for name, v := range vars {
+			w = strings.ReplaceAll(w, "${"+name+"}", v)
+			w = regexp.MustCompile(`\$`+name+`\b`).ReplaceAllLiteralString(w, v)
+		}
+		out[i] = w
+	}
+	return out
 }
 
 // Part is one simple command of a chain: the text between two separators, and its words with
@@ -338,19 +377,22 @@ var heredocOpen = regexp.MustCompile(`<<-?\s*['"\\]?(\w+)`)
 // pattern or a comment can hold the ) that closes it early, and so can a heredoc body when the
 // delimiter line is not inside.
 func oddInner(inner string) string {
-	if regexp.MustCompile(`(^|[\s;(])(case|#)`).MatchString(inner) {
-		return "case or a comment inside $(...)"
-	}
 	if m := heredocOpen.FindStringSubmatch(inner); m != nil {
-		for _, line := range strings.Split(inner, "\n") {
-			if strings.TrimLeft(line, "\t") == m[1] {
-				return ""
-			}
+		// $(cat <<'EOF' ... EOF): the body is text, and a # heading in it is not a comment.
+		lines := strings.Split(inner, "\n")
+		end := slices.IndexFunc(lines, func(l string) bool { return strings.TrimLeft(l, "\t") == m[1] })
+		if end < 0 {
+			return "a heredoc inside $(...) that does not end there"
 		}
-		return "a heredoc inside $(...) that does not end there"
+		inner = lines[0] + "\n" + strings.Join(lines[end+1:], "\n")
+	}
+	if oddInnerRe.MatchString(inner) {
+		return "case or a comment inside $(...)"
 	}
 	return ""
 }
+
+var oddInnerRe = regexp.MustCompile(`(^|[\s;(])(case|#)`)
 
 type heredocAt struct {
 	delim  string
@@ -499,9 +541,14 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 		return string(HardToJudge) + ": xargs builds the command from its input"
 	}
 	if runsStdin(c) || isShell(c.name) || c.name == "source" || c.name == "." {
-		// What a shell runs from stdin or a file it cannot see: a here-string or heredoc is
-		// checked; a process substitution or /dev/stdin is code pi-sup never reads.
-		for _, body := range append(p.Stdin, hereStrings...) {
+		// What a shell runs from stdin or a file it cannot see: a here-string or heredoc fed to
+		// a shell is checked as shell (one fed to python is python, not shell); a process
+		// substitution or /dev/stdin is code pi-sup never reads.
+		var bodies []string
+		if isShell(c.name) || c.name == "source" || c.name == "." {
+			bodies = append(p.Stdin, hereStrings...)
+		}
+		for _, body := range bodies {
 			if why := dl.check(body, depth+1); why != "" {
 				return why
 			}
@@ -660,8 +707,16 @@ func (dl Denylist) inner(command string, depth int) string {
 func (dl Denylist) outside(target, cwd string) bool {
 	home, _ := os.UserHomeDir()
 	target = strings.NewReplacer("${TMPDIR}", os.TempDir(), "$TMPDIR", os.TempDir(), "${HOME}", home, "$HOME", home, "${PWD}", cwd, "$PWD", cwd).Replace(target)
-	if strings.ContainsAny(target, "$`") || target == "-" {
+	if target == "-" || strings.Contains(target, "`") {
 		return true
+	}
+	if i := strings.Index(target, "$"); i >= 0 {
+		// /tmp/pib/n$n: the computed part is below a known directory, so judge that directory.
+		j := strings.LastIndex(target[:i], "/")
+		if j <= 0 {
+			return true
+		}
+		target = target[:j]
 	}
 	p := resolve(target, cwd)
 	if devStream.MatchString(filepath.ToSlash(p)) {
@@ -757,7 +812,8 @@ func secret(w string) bool {
 	if strings.ContainsAny(w, "*?[") {
 		for _, seg := range strings.Split(w, "/") {
 			for _, n := range secretNames {
-				if ok, _ := filepath.Match(seg, n); ok && strings.ContainsAny(seg, "*?[") {
+				// A glob only matches a dotfile when it starts with the dot itself.
+				if ok, _ := filepath.Match(seg, n); ok && strings.HasPrefix(seg, ".") && strings.ContainsAny(seg, "*?[") {
 					return true
 				}
 			}
@@ -1195,7 +1251,13 @@ var Rules = []Rule{
 			}
 		case "sed", "gsed":
 			if flag(c.args, "i", "--in-place") {
-				targets = ops[min(1, len(ops)):]
+				if len(ops) > 0 && ops[0] == "" {
+					ops = ops[1:] // BSD sed -i '': the empty backup suffix
+				}
+				if len(flagValue(c.args, "-e", "--expression")) == 0 && !flag(c.args, "f", "--file") && len(ops) > 0 {
+					ops = ops[1:] // the script
+				}
+				targets = ops
 			}
 		case "curl":
 			targets = append(flagValue(c.args, "-o", "--output"), flagValue(c.args, "", "--output-dir")...)
