@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.3.3 — 2026-12-03
+
+### Added
+
+- **`pi-sup watch --all [NAME...]`** follows every session in one long-running process, so a
+  supervisor no longer re-arms a watcher per worker. One line per event: `dialog`, `stale` (a
+  dialog unanswered for `--stale`, default 15 minutes, `0` off), `idle`, `exited`, `started`,
+  `unresponsive` and `responsive` (a hung daemon), and `gone: REASON`, the reason read from the
+  session log. A hung daemon does not delay the other sessions' lines.
+- **`--exec CMD`** on `watch --all` runs a command per event, in order, with the event JSON on
+  stdin and `PI_SUP_EVENT` and `PI_SUP_NAME` set. Pair it with `stale` for phone alerts.
+- **`pi-sup answer ID deny --reason TEXT`** (also `stop`) hands the reason to pi with the refused
+  call. A reason on any other answer is a usage error.
+- **`pi-sup status`** adds the branch's recent commits, and warns when a pending dialog would
+  commit a topic the branch already has.
+
+### Fixed
+
+- `pi-sup start` released the daemon's process handle while another goroutine still waited on
+  it, a data race.
+
+### Upgrading
+
+Run `pi-sup skill install --force` for the updated skill and `/pi` command. Daemons started by
+v0.3.2 report no working directory and write no `started:` log marker, so `status` shows no
+commits for them and a `gone` reason may come from an earlier run until they restart. They also
+drop a `--reason`: the answer goes through as a plain deny or stop.
+
 ## v0.3.2 — 2026-12-02
 
 ### Added

@@ -174,7 +174,9 @@ func TestCommitSubject(t *testing.T) {
 		{`cd /w && git add -A && git commit -qm 'fix 3e'`, "fix 3e", true},
 		{`git -C /w commit -am "say \"hi\""`, `say "hi"`, true},
 		{"git commit -m \"subject line\n\nbody text\"", "subject line", true},
-		{`git commit -F msg.txt`, "", false}, // written before this command: not visible
+		{"git commit -m \"$(cat <<'EOF'\nP17b fix 3e: quoted names\n\nbody\nEOF\n)\"", "P17b fix 3e: quoted names", true},
+		{`git commit -m "$(cat msg.txt)"`, "", false}, // a substitution without a heredoc: not visible
+		{`git commit -F msg.txt`, "", false},          // written before this command: not visible
 		{`git log -m "x"`, "", false},
 		{`echo commit -m "x"`, "", false},
 	}
@@ -288,6 +290,31 @@ func TestRunHook(t *testing.T) {
 	}
 	if s := string(got); !strings.HasPrefix(s, "p13 stale") || !strings.Contains(s, `{"name":"p13","event":"stale","dialog":{"id":"d1"`) {
 		t.Fatalf("hook saw %q", got)
+	}
+}
+
+// A hook that leaves a child running is killed with it at the timeout, and the queue moves on.
+func TestRunHookKillsLeftovers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups are unix-only")
+	}
+	start := time.Now()
+	runHookWithin(time.Second, `sleep 30 & sleep 30`, watchEvent{Name: "p13", Event: "idle"})
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("hook held the queue for %v", d)
+	}
+}
+
+// A session that is gone forgets its dialogs, so a long watch does not grow without bound.
+func TestGoneForgetsDialogs(t *testing.T) {
+	fl := newFleet(time.Minute)
+	now := time.Now()
+	dg := up("p16a", "waiting-on-dialog", "d1")
+	dg.Status.Pending[0].OpenedAt = now.Add(-2 * time.Minute)
+	fl.step(dg, now)
+	fl.step(sessionSnap{Name: "p16a", Result: pollGone}, now)
+	if len(fl.seen) != 0 || len(fl.stale) != 0 {
+		t.Fatalf("still remembers %v and %v", fl.seen, fl.stale)
 	}
 }
 

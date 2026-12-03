@@ -57,7 +57,7 @@ var gitCommit = regexp.MustCompile(`\bgit\s+(?:-C\s+\S+\s+)?commit\b[^\n]*?\s(?:
 var heredocStart = regexp.MustCompile(`<<-?\s*['"]?\w+['"]?`)
 
 // commitSubject returns the subject a dialog's command would commit. It reads the forms pi uses:
-// `-m "..."`, `-F - <<'MSG'` and `cat > FILE <<'MSG' ... git commit -F FILE`. A message built
+// `-m "..."`, `-m "$(cat <<'MSG' ...)"`, `-F - <<'MSG'` and `cat > FILE <<'MSG' ... git commit -F FILE`. A message built
 // any other way (a variable, a file written earlier) is not found.
 func commitSubject(command string) (string, bool) {
 	m := gitCommit.FindStringSubmatchIndex(command)
@@ -75,6 +75,10 @@ func commitSubject(command string) (string, bool) {
 	case m[2] >= 0:
 		// The shell keeps \n in double quotes literal, and pi writes it that way: cut there too.
 		msg = strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\n`, "\n").Replace(group(1))
+		if strings.HasPrefix(strings.TrimSpace(msg), "$(") {
+			// -m "$(cat <<'EOF' ... EOF)": the message is the heredoc inside the substitution.
+			msg = heredocBody(msg, 0)
+		}
 	case m[4] >= 0:
 		msg = group(2)
 	case file == "-":
