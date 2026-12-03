@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 — 2026-12-03
 
 Fixes from a run on a slow Windows 10 workstation.
 
