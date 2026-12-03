@@ -37,6 +37,8 @@ func cmdHook(args []string) error {
 // sessionStartContext names the live workers under cwd, or inside whose dir cwd is. Workers in
 // other folders belong to some other supervisor: telling this session about them would make it a
 // second one answering the same dialogs.
+// Liveness is pi's pid: a crash leftover whose pid was reused shows as live, which costs one
+// needless reminder and nothing else.
 func sessionStartContext(cwd string, sessions []daemon.Session, alive func(int) bool) string {
 	var lines []string
 	for _, s := range sessions {

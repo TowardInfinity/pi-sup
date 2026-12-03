@@ -58,13 +58,13 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
   pi-sup watch  [NAME...] [--json] [--interval SECONDS] [--stale MINUTES] [--exec CMD]   (every session)
-  pi-sup watch  --name NAME [-n N] [--json] [--deltas]   (one session's log, until its daemon stops)
-  pi-sup hook   session-start   (Claude Code SessionStart hook: names live workers under the cwd)
                                    one line per new dialog, per dialog unanswered for --stale
                                    (default 15, 0 off), and per worker that goes idle, exits,
                                    starts, hangs (unresponsive, then responsive) or stops (gone), for every
                                    session; never exits. --exec runs CMD per event, event JSON
                                    on stdin, PI_SUP_EVENT and PI_SUP_NAME set
+  pi-sup watch  --name NAME [-n N] [--json] [--deltas]   (one session's log, until its daemon stops)
+  pi-sup hook   session-start   (Claude Code SessionStart hook: names live workers under the cwd)
   pi-sup stop   [--name NAME]
 
   pi-sup model    [provider/id]    list models, or switch
