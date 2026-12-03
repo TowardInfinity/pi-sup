@@ -15,6 +15,7 @@ import (
 // skillFiles maps each embedded file to where Claude Code looks for it, relative to its config dir.
 var skillFiles = []struct{ src, dst string }{
 	{pisup.SkillPath, filepath.Join("skills", "pi-supervisor", "SKILL.md")},
+	{pisup.ReferencePath, filepath.Join("skills", "pi-supervisor", "reference.md")},
 	{pisup.CommandPath, filepath.Join("commands", "pi.md")},
 }
 
@@ -128,7 +129,7 @@ func installSkill(root string, force bool) ([]string, error) {
 			out = append(out, "up to date "+j.dst)
 			continue
 		}
-		if j.unlink != "" {
+		if j.unlink != "" && isLink(j.unlink) { // two files in one linked dir: the first removed it
 			if err := os.Remove(j.unlink); err != nil {
 				return out, err
 			}
