@@ -691,6 +691,11 @@ func resolve(p, cwd string) string {
 		home, _ := os.UserHomeDir()
 		p = home + p[1:]
 	}
+	if strings.HasPrefix(p, "/") {
+		// The command line is a POSIX shell's: /etc is rooted even where Go's filepath (Windows)
+		// would call it relative.
+		return filepath.Clean(p)
+	}
 	if !filepath.IsAbs(p) {
 		if cwd == "" {
 			return "" // no worker dir: nothing relative is known to be inside

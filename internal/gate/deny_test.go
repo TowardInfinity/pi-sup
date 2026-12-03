@@ -37,7 +37,7 @@ func TestDenylist(t *testing.T) {
 		t.Fatal(err)
 	}
 	dl := Denylist{Dir: dir}
-	q := func(s string) string { return strings.ReplaceAll(s, "$DIR", dir) }
+	q := func(s string) string { return strings.ReplaceAll(s, "$DIR", filepath.ToSlash(dir)) } // a shell eats \
 
 	// Routine work, and what the denylist leaves out on purpose: local and undoable from the
 	// repo (rebase, branch -D, rm -r inside it), or no worse than a script pi writes and runs.
