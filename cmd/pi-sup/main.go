@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -334,6 +335,9 @@ func startDaemon(cfg daemon.Config) (map[string]any, error) {
 		if err == nil && resp.OK && st.Ready {
 			if cfg.Gate != gate.ModeAskAll && !cfg.NoGate && !sandboxed(cfg) {
 				fmt.Fprintln(os.Stderr, "pi-sup: warning: pi is not running under pi-sandbox, so the denylist gate cannot stop every dangerous command (a script pi writes and then runs gets through); use --gate=ask-all to review every command")
+			}
+			if runtime.GOOS == "windows" && cfg.Gate != gate.ModeAskAll && !cfg.NoGate {
+				fmt.Fprintln(os.Stderr, "pi-sup: note: every powershell command opens a dialog, since the denylist reads POSIX shell only; tell pi to use its bash tool (Git Bash) so routine commands run without one")
 			}
 			return map[string]any{
 				"started": true,

@@ -1,0 +1,4 @@
+# Check out LF everywhere, whatever core.autocrlf says: gofmt wants LF, and a CRLF
+# checkout made gofmt -l list every file on Windows.
+* text=auto eol=lf
+*.exe binary

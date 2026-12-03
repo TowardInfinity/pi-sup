@@ -8,6 +8,14 @@ to `internal/rpc` or `internal/daemon/lock_windows.go`.
 Use PowerShell. Each step says what to run and what you should see. Stop at the first step that
 does not match, and note the output.
 
+## Know before you start
+
+- **Tell pi to use its bash tool (Git Bash).** The denylist reads POSIX shell only, so every
+  `powershell` command opens a dialog. Put "use the bash tool, not powershell" in each task;
+  `start` prints a note about this on Windows.
+- **The SessionStart hook** has a Windows form (`powershell -NoProfile -Command …`), which
+  `pi-sup skill install` prints there. Merge it into any `SessionStart` list you already have.
+
 ## 0. Setup
 
 ```powershell

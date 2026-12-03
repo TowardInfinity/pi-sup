@@ -25,7 +25,7 @@ func TestAsk(t *testing.T) {
 	}
 	sup, fake := filepath.Join(bin, "pi-sup"+exe), filepath.Join(bin, "fakepi"+exe)
 	for out, pkg := range map[string]string{sup: ".", fake: "../../testdata/fakepi"} {
-		if b, err := exec.Command("go", "build", "-o", out, pkg).CombinedOutput(); err != nil {
+		if b, err := exec.Command("go", "build", "-buildvcs=false", "-o", out, pkg).CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", pkg, err, b)
 		}
 	}

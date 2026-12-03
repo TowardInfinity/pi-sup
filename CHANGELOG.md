@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a run on a slow Windows 10 workstation.
+
+- **The test suite builds the fake pi once per package**, without VCS stamping. It was built once
+  per test, about 15 seconds each on that machine, so `go test ./...` hit its 10-minute timeout.
+- **`.gitattributes` checks out LF everywhere.** With `core.autocrlf=true`, `gofmt -l .` listed
+  every file. CI now runs the gofmt check on Windows too.
+- **`skill install` prints a SessionStart hook that works on Windows** (through
+  `powershell -NoProfile -Command`), and says to merge it into an existing list.
+- **`start` notes on Windows** that every `powershell` command opens a dialog, and that pi's bash
+  tool avoids that.
+
 ## v0.5.0 — 2026-12-03
 
 The gate opened a supervisor dialog for every shell command, so supervisors spent their time on
