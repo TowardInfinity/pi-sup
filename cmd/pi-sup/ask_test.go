@@ -74,6 +74,11 @@ func TestAsk(t *testing.T) {
 		t.Fatalf("resume: exit %d, stdout %q", code, out)
 	}
 
+	// A run that ends with no reply must not hand back the one before it.
+	if out, errOut, code = run("ask", "fast:no reply", "--name", "w"); code != exitNothing || out != "" || !strings.Contains(errOut, "without replying") {
+		t.Fatalf("no reply: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
 	// A wait that runs out says so and leaves pi working; --resume picks it up.
 	if _, errOut, code = run("ask", "slow:go vet", "--name", "w", "--timeout", "1"); code != exitNothing || !strings.Contains(errOut, "--resume") {
 		t.Fatalf("timeout: exit %d, stderr %q", code, errOut)
