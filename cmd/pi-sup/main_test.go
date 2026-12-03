@@ -66,6 +66,7 @@ func TestDispatchReachesEachCommand(t *testing.T) {
 		{"compact", []string{"keep the plan"}},
 		{"new", nil},
 		{"stats", []string{"--name", "x"}},
+		{"ask", []string{"--resume", "--name", "x"}},
 	} {
 		err := run(tc.cmd, tc.args)
 		var ce *cliError
