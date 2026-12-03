@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -327,10 +325,7 @@ func startHooks(command string) func(watchEvent) {
 func runHook(command string, ev watchEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
-	}
+	cmd := shellCommand(ctx, command)
 	payload, _ := json.Marshal(ev)
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = append(os.Environ(), "PI_SUP_EVENT="+ev.Event, "PI_SUP_NAME="+ev.Name)
