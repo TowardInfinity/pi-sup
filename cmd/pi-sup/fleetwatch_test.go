@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -275,17 +276,17 @@ func TestFleetReportsStaleDialogsOnce(t *testing.T) {
 
 // The hook gets the event as JSON on stdin and its name in the environment.
 func TestRunHook(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh")
-	}
 	out := filepath.Join(t.TempDir(), "hook.out")
-	runHook(`printf '%s %s ' "$PI_SUP_NAME" "$PI_SUP_EVENT" > `+out+` && cat >> `+out,
-		watchEvent{Name: "p13", Event: "stale", Dialog: &daemon.Dialog{ID: "d1"}})
+	hook := `printf '%s %s ' "$PI_SUP_NAME" "$PI_SUP_EVENT" > '` + out + `' && cat >> '` + out + `'`
+	if runtime.GOOS == "windows" {
+		hook = `(echo %PI_SUP_NAME% %PI_SUP_EVENT% & more) > "` + out + `"`
+	}
+	runHook(hook, watchEvent{Name: "p13", Event: "stale", Dialog: &daemon.Dialog{ID: "d1"}})
 	got, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(got), `p13 stale {"name":"p13","event":"stale","dialog":{"id":"d1"`) {
+	if s := string(got); !strings.HasPrefix(s, "p13 stale") || !strings.Contains(s, `{"name":"p13","event":"stale","dialog":{"id":"d1"`) {
 		t.Fatalf("hook saw %q", got)
 	}
 }
