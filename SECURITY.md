@@ -12,8 +12,8 @@ What this project treats as a security issue:
 - an answer path that can be talked into allowing a command that breaks the floor, or an alias
   that selects a broader grant than it names;
 - a `bash` or `powershell` call that runs without a gate dialog while the gate is loaded in
-  `ask-all` mode, or, in the default denylist mode, a spelling of a listed command that the
-  denylist misses;
+  `ask-all` mode, or, in the default denylist mode, a plain spelling of a listed command that the
+  denylist misses (one a careless model might write, not one built to hide);
 - a control request that is accepted without the token, or from off-host;
 - the state directory, state file or logs readable by other local users (the state file carries
   the control token, and the logs carry commands);
@@ -48,7 +48,9 @@ Expect an acknowledgement within a week. There is no bug bounty.
   `pi-sup`). Everything else is the supervisor's judgment. Keep a human in the loop for anything
   destructive.
 - **The denylist is a list.** In the default mode a command runs unasked unless a part of it
-  matches. It cannot see what a script does: pi can write `x.sh` and run `./x.sh`. Every such
+  matches. It is meant to catch a careless model, not one trying to hide a command: it cannot
+  see what a script does (pi can write `x.sh` and run `./x.sh`), and syntax it does not model
+  asks as "hard to judge" rather than being parsed. Every such
   command is logged and shows in `pi-sup watch` as `auto`. Run pi under pi-sandbox, or use
   `--gate=ask-all`, when that is not enough.
 - **`--no-gate` removes the gate.** Without it, or another permission extension, pi runs every

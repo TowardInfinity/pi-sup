@@ -65,7 +65,8 @@ what cannot be undone from the repo, leaves the machine, or changes it outside t
 | leaves the machine | gh create, edit, merge, close, comment; gh api writes |
 | leaves the machine | curl or wget sending data |
 | leaves the machine | ssh, scp, rsync, sftp |
-| changes the system | sudo, su, doas |
+| leaves the machine | npm publish, docker push |
+| changes the system | sudo, su, doas, pkexec |
 | changes the system | launchctl, systemctl, crontab, security, osascript |
 | changes the system | defaults write |
 | changes the system | chmod or chown outside the repo |
@@ -74,15 +75,20 @@ what cannot be undone from the repo, leaves the machine, or changes it outside t
 | installs software | npm, pnpm or yarn global install |
 | installs software | pipx install, uv tool install |
 | installs software | cargo install, go install |
-| writes outside the repo | tee outside the repo |
+| reads a secret | printenv, gh auth token, git credential |
+| writes outside the repo | tee, cp, mv, ln, sed -i, curl -o outside the repo |
 
 Three checks apply to every part as well. **Writes outside the repo:** a `>`, `>>` or `&>` target
 outside `--dir` (the system temp dir and `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/tty` are
 fine); `cd` itself never asks, but it moves where later relative paths land. **Reads a secret:** a
 word naming `.env*` (not `.env.example`), `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.netrc`,
-`.git-credentials`, `.npmrc`, `.pypirc`, `*.pem` or a keychain. **Hard to judge:** a command or
-subcommand name only the shell can expand (`$g push`, `git${IFS}push`, `g?t`), or `eval`/`sh -c`
-of computed text. The commands inside `$(…)`, backticks, `eval`, `sh -c`, `find -exec` and a
+`.git-credentials`, `.npmrc`, `.pypirc`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, `*.pem`
+or a keychain file, or a glob that would match one (`~/.s?h`); bare `env` too. **Hard to judge:** a
+command or subcommand name only the shell can expand (`$g push`, `git${IFS}push`, `g?t`),
+`eval`/`sh -c` of computed text, a shell reading code from `<(…)` or `/dev/stdin`, an unknown `git`
+global option (`git -c alias.p=push p`), and shell syntax pi-sup does not model: `$'…'` quoting,
+brace expansion (`{git,push}`), arithmetic `(( ))`, a variable holding command text, and a `case`,
+comment or unfinished heredoc inside `$(…)`. `crontab -l` and `[ -f x ]` are fine. The commands inside `$(…)`, backticks, `eval`, `sh -c`, `find -exec` and a
 heredoc fed to a shell are checked like any other.
 
 Left off on purpose: `git rebase`, `git branch -D` and `rm -r` inside the repo (undoable or
@@ -95,8 +101,10 @@ asks names its reason in `deny_rule`, such as `leaves the machine: git push`. Ev
 without a dialog shows in `pi-sup watch` as `NAME auto ID COMMAND`. `--gate=ask-all` brings back a
 dialog for every command. "Allow for session" works in both modes.
 
-A denylist cannot stop everything: a script pi writes with its `write` tool and then runs as
-`./x.sh` looks harmless. `start` prints a warning when pi does not appear to run under pi-sandbox.
+What it is for: catching the risky command a careless model runs, not one trying to hide a command.
+A model set on hiding one can write a script with its `write` tool and run it as `./x.sh`, which
+looks harmless; no list catches that. For that threat, run pi under pi-sandbox or use
+`--gate=ask-all`. `start` prints a warning when pi does not appear to run under pi-sandbox.
 
 Another pi runner can load the same gate: `pi --mode rpc -e "$(pi-sup gate)"`. `pi-sup gate` writes
 the file to the state directory and prints its path. If `@aliou/pi-guardrails` is installed too, set
