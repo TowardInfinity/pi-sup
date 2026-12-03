@@ -61,10 +61,8 @@ what cannot be undone from the repo, leaves the machine, or changes it outside t
 | destroys work | git reset --hard |
 | destroys work | git clean |
 | destroys work | git filter-branch, filter-repo |
-| leaves the machine | git push |
-| leaves the machine | gh create, edit, merge, close, comment; gh api writes |
-| leaves the machine | curl or wget sending data |
-| leaves the machine | ssh, scp, rsync, sftp |
+| leaves the machine | git push to the default branch |
+| leaves the machine | gh pr merge, gh release, gh repo delete or transfer, gh api DELETE |
 | leaves the machine | npm publish, docker push |
 | changes the system | sudo, su, doas, pkexec |
 | changes the system | launchctl, systemctl, crontab, security, osascript |
@@ -83,7 +81,8 @@ outside `--dir` (the system temp dir and `/dev/null`, `/dev/stdout`, `/dev/stder
 fine); `cd` itself never asks, but it moves where later relative paths land. **Reads a secret:** a
 word naming `.env*` (not `.env.example`), `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.netrc`,
 `.git-credentials`, `.npmrc`, `.pypirc`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, `*.pem`
-or a keychain file, or a glob that would match one (`~/.s?h`); bare `env` too. **Hard to judge:** a
+or a keychain file, or a glob that would match one (`~/.s?h`); bare `env` too. A key handed to
+ssh to log in with (`ssh -i ~/.ssh/key`, `-F`, `-o IdentityFile=`) is used, not read, so it runs. **Hard to judge:** a
 command or subcommand name only the shell can expand (`$g push`, `git${IFS}push`, `g?t`),
 `eval`/`sh -c` of computed text, a shell reading code from `<(…)` or `/dev/stdin`, an unknown `git`
 global option (`git -c alias.p=push p`), and shell syntax pi-sup does not model: `$'…'` quoting,
@@ -92,7 +91,12 @@ comment or unfinished heredoc inside `$(…)`. `crontab -l` and `[ -f x ]` are f
 heredoc fed to a shell are checked like any other.
 
 Left off on purpose: `git rebase`, `git branch -D` and `rm -r` inside the repo (undoable or
-local), and `python -c`, `node -e` (no worse than a script pi writes and runs).
+local); `python -c`, `node -e` (no worse than a script pi writes and runs); and routine remote
+work: ssh, scp, rsync, `git push` to a branch that is not the default one, `gh pr create`,
+comments and reviews, and curl or wget sending data. pi-sup is a bridge, not a guardrail: these
+run and show in `watch` as `auto`, and the supervisor reviews the result. `git push` reads the
+branch from the repo's own files; `main`, `master` and origin's default branch ask, and so does a
+push whose branch it cannot tell (detached HEAD, or no repo).
 
 The table is `Rules` in [`internal/gate/deny.go`](internal/gate/deny.go); a test fails when this
 table and the code disagree. `--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one

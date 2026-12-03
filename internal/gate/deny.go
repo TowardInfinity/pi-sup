@@ -121,6 +121,7 @@ func Split(command string) []Part {
 		heredoc []heredocAt // heredocs whose bodies start at the next newline
 		alt     bool        // the next part follows ||
 		odd     string      // the first unmodelled syntax seen
+		casePat bool        // inside case ... in, before a pattern's )
 	)
 	strange := func(why string) {
 		if odd == "" {
@@ -143,6 +144,14 @@ func Split(command string) []Part {
 		cur.Words = append(cur.Words, word.String())
 		word.Reset()
 		inWord = false
+		// "case WORD in" and "esac" are not commands; the patterns between "in" and ")" are not
+		// either. What runs is the text after each pattern.
+		w := cur.Words
+		if !op && (len(w) == 3 && w[0] == "case" && w[2] == "in" || len(w) == 1 && w[0] == "esac") {
+			casePat = w[0] == "case"
+			cur.Words, cur.Ops = nil, nil
+			text.Reset()
+		}
 	}
 	endPart := func(nextPiped bool) {
 		endWord(false)
@@ -193,6 +202,13 @@ func Split(command string) []Part {
 					j += 2
 					continue
 				}
+				if rs[j] == '$' && j+2 < len(rs) && rs[j+1] == '(' && rs[j+2] == '(' {
+					inner, end := substitution(rs, j)
+					cur.Inner = append(cur.Inner, substitutions(inner)...)
+					word.WriteString(string(rs[j : end+1]))
+					j = end + 1
+					continue
+				}
 				if rs[j] == '`' || (rs[j] == '$' && j+1 < len(rs) && rs[j+1] == '(') {
 					inner, end := substitution(rs, j)
 					if why := oddInner(inner); why != "" {
@@ -222,6 +238,14 @@ func Split(command string) []Part {
 			word.WriteRune(c)
 			inWord = true
 			text.WriteRune(c)
+		case c == '$' && next == '(' && i+2 < len(rs) && rs[i+2] == '(':
+			// $(( )) is arithmetic: only a $(...) inside it runs.
+			inner, end := substitution(rs, i)
+			cur.Inner = append(cur.Inner, substitutions(inner)...)
+			word.WriteString(string(rs[i : end+1]))
+			inWord = true
+			text.WriteString(string(rs[i : end+1]))
+			i = end
 		case c == '`' || ((c == '$' || c == '<' || c == '>') && next == '('):
 			inner, end := substitution(rs, i)
 			if why := oddInner(inner); why != "" {
@@ -261,13 +285,27 @@ func Split(command string) []Part {
 			heredoc = nil
 		case c == ';':
 			endPart(false)
+			if next == ';' || next == '&' { // ;; ;& ;;& end a case branch
+				for i+1 < len(rs) && (rs[i+1] == ';' || rs[i+1] == '&') {
+					i++
+				}
+				casePat = true
+			}
 		case c == '#' && !inWord:
 			// A comment runs to the end of the line; a quote in it opens nothing.
 			for i+1 < len(rs) && rs[i+1] != '\n' {
 				i++
 			}
+		case casePat && (c == '(' || c == ')' || c == '|'):
+			// a case pattern: (a|b) ... drop it; the branch's command follows the )
+			endWord(false)
+			if c == ')' {
+				casePat = false
+				cur.Words, cur.Ops = nil, nil
+				text.Reset()
+			}
 		case c == '(' || c == ')':
-			endPart(false) // subshells, groups and case patterns: what is inside is a command
+			endPart(false) // subshells and groups: what is inside is a command
 		case c == '|' && next == '&':
 			i++
 			endPart(true)
@@ -510,8 +548,9 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 			return fmt.Sprintf("%s: > %s", WritesOutside, target)
 		}
 	}
-	for _, a := range args {
-		if secret(a) {
+	keys := keyPaths(args)
+	for i, a := range args {
+		if secret(a) && !keys[i] {
 			return string(ReadsSecrets) + ": " + a
 		}
 	}
@@ -588,7 +627,7 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 		} else if c.name == "function" && len(body) > 0 {
 			body = body[1:]
 		}
-		return dl.check(strings.Join(body, " "), depth+1)
+		return dl.checkWords(body, p, *cwd, depth)
 	case c.name == "watch":
 		return dl.inner(strings.Join(skipValued(c.args, "-n", "--interval", "-d", "--differences"), " "), depth)
 	case isShell(c.name) && flag(c.args, "c"):
@@ -597,7 +636,7 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 		}
 		return ""
 	case runner(c) >= 0:
-		return dl.check(strings.Join(c.args[runner(c):], " "), depth+1)
+		return dl.checkWords(c.args[runner(c):], p, *cwd, depth)
 	case c.name == "git" && (sub == "submodule" || sub == "bisect"):
 		// git submodule foreach CMD, git bisect run CMD
 		_, r := gitSub(c.args)
@@ -623,7 +662,7 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 			for j < len(c.args) && c.args[j] != ";" && c.args[j] != "+" {
 				j++
 			}
-			if why := dl.check(strings.Join(c.args[i+1:j], " "), depth+1); why != "" {
+			if why := dl.checkWords(c.args[i+1:j], p, *cwd, depth); why != "" {
 				return why
 			}
 			i = j
@@ -638,6 +677,65 @@ func (dl Denylist) checkPart(p Part, cwd *string, depth int) string {
 }
 
 var safeGitConfig = regexp.MustCompile(`(?i)^(color\.[\w.]+|user\.(name|email)|core\.quotepath|advice\.\w+|safe\.directory|init\.defaultbranch|log\.\w+|diff\.(noprefix|renames)|commit\.gpgsign|tag\.gpgsign)=`)
+
+// keyPaths marks the words that hand ssh a key or config file to use: ssh -i KEY, -F CONFIG,
+// -o IdentityFile=KEY (and scp, sftp, rsync), and GIT_SSH_COMMAND="ssh -i KEY". The tool reads
+// the key to log in; nothing prints it. cat ~/.ssh/id_rsa still asks.
+func keyPaths(args []string) map[int]bool {
+	marks := map[int]bool{}
+	sshAt := -1
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, "GIT_SSH_COMMAND="); ok && sshUsesOnly(strings.Fields(v)) {
+			marks[i] = true
+		}
+		if sshAt < 0 && contains([]string{"ssh", "scp", "sftp", "rsync"}, filepath.Base(a)) && !strings.Contains(a, "=") {
+			sshAt = i
+			continue
+		}
+		if sshAt < 0 {
+			continue
+		}
+		prev := args[i-1]
+		switch {
+		case (prev == "-i" || prev == "-F") && i-1 > sshAt:
+			marks[i] = true
+		case prev == "-o" && sshOption.MatchString(a):
+			marks[i] = true
+		case len(a) > 2 && (strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "-F")) && !strings.HasPrefix(a, "--"):
+			marks[i] = true
+		case strings.HasPrefix(a, "-oIdentityFile=") || strings.HasPrefix(a, "-oCertificateFile="):
+			marks[i] = true
+		}
+	}
+	return marks
+}
+
+var sshOption = regexp.MustCompile(`(?i)^(IdentityFile|CertificateFile|UserKnownHostsFile|IdentityAgent|ControlPath)=`)
+
+// sshUsesOnly reports whether words are an ssh command whose secret paths are only key options.
+func sshUsesOnly(words []string) bool {
+	if len(words) == 0 || filepath.Base(words[0]) != "ssh" {
+		return false
+	}
+	keys := keyPaths(words)
+	for i, w := range words {
+		if secret(w) && !keys[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// checkWords checks a command given as words already unquoted (uv run python -c "CODE"): joining
+// and re-reading them would read CODE as shell.
+func (dl Denylist) checkWords(words []string, p Part, cwd string, depth int) string {
+	if depth+1 > maxDepth {
+		return string(HardToJudge) + ": commands nested too deep"
+	}
+	return dl.checkPart(Part{Text: strings.Join(words, " "), Words: words, Piped: p.Piped}, &cwd, depth+1)
+}
+
+var positional = regexp.MustCompile(`\$(\d|@|\*|#|\{\d\})`)
 
 // shellOperands returns a shell's operands: its words after the options, -o NAME and the like
 // taking a value.
@@ -696,7 +794,9 @@ func runner(c call) int {
 // inner checks the command text that eval or sh -c runs. Text that is still computed when it
 // runs ($X, $(...)) cannot be read ahead of time.
 func (dl Denylist) inner(command string, depth int) string {
-	if strings.ContainsAny(command, "$`") {
+	// $1 and "$@" are the arguments sh -c is handed (find -exec sh -c '... "$1"' _ {}): data,
+	// judged where they land like any other word.
+	if strings.ContainsAny(positional.ReplaceAllString(command, ""), "$`") {
 		return string(HardToJudge) + ": runs computed text"
 	}
 	return dl.check(command, depth+1)
@@ -1119,55 +1219,62 @@ var Rules = []Rule{
 		return c.name == "git-filter-repo" || s == "filter-branch" || s == "filter-repo"
 	}},
 
-	{LeavesMachine, "git push", func(c call) bool { s, _ := c.sub(); return s == "push" }},
-	{LeavesMachine, "gh create, edit, merge, close, comment; gh api writes", func(c call) bool {
+	{LeavesMachine, "git push to the default branch", func(c call) bool {
+		s, r := c.sub()
+		if s != "push" {
+			return false
+		}
+		if flag(r, "", "--all", "--branches") {
+			return true
+		}
+		ops := nonFlags(skipValued(r, "-o", "--push-option", "--repo", "--receive-pack", "--exec"))
+		var dsts []string
+		if len(ops) < 2 {
+			dsts = []string{"HEAD"} // git push [remote]: the current branch
+		}
+		for _, ref := range ops[min(1, len(ops)):] {
+			ref = strings.TrimPrefix(ref, "+")
+			if _, dst, ok := strings.Cut(ref, ":"); ok {
+				ref = dst
+			}
+			dsts = append(dsts, ref)
+		}
+		repo := gitRepo(c.cwd)
+		for _, d := range dsts {
+			if d == "HEAD" || d == "@" || d == "" {
+				d = repo.branch
+			}
+			d = strings.TrimPrefix(d, "refs/heads/")
+			if d == "" || contains(repo.defaults, d) {
+				return true // an unknown current branch counts as the default one
+			}
+		}
+		return false
+	}},
+	{LeavesMachine, "gh pr merge, gh release, gh repo delete or transfer, gh api DELETE", func(c call) bool {
 		if c.name != "gh" {
 			return false
 		}
 		a := ghArgs(c.args)
-		if len(a) < 1 {
+		if len(a) < 2 {
 			return false
 		}
-		if a[0] == "api" {
+		switch a[0] {
+		case "pr":
+			return a[1] == "merge"
+		case "release":
+			return contains([]string{"create", "delete", "edit", "upload", "delete-asset"}, a[1])
+		case "repo":
+			return contains([]string{"delete", "archive", "transfer", "rename"}, a[1]) || a[1] == "edit" && flag(a, "", "--visibility")
+		case "api":
 			for _, m := range flagValue(a[1:], "-X", "--method") {
-				if !strings.EqualFold(m, "GET") {
+				if strings.EqualFold(m, "DELETE") {
 					return true
 				}
 			}
-			if contains(a[1:], "graphql") {
-				// graphql always POSTs; only a mutation writes.
-				return strings.Contains(strings.Join(a, " "), "mutation")
-			}
-			return flag(a[1:], "fF", "--field", "--raw-field", "--input")
-		}
-		writes := []string{"create", "edit", "merge", "close", "reopen", "delete", "comment", "review", "ready", "lock", "unlock",
-			"upload", "set", "remove", "run", "rerun", "cancel", "enable", "disable", "transfer", "archive", "rename", "sync", "fork", "install",
-			"update-branch", "pin", "unpin", "add", "develop", "unarchive"}
-		groups := []string{"pr", "issue", "release", "repo", "gist", "label", "secret", "variable", "workflow", "run", "cache", "ruleset",
-			"project", "extension", "ssh-key", "gpg-key", "deploy-key"}
-		if len(a) >= 3 && a[0] == "repo" && a[1] == "deploy-key" {
-			a = a[1:]
-		}
-		return len(a) >= 2 && contains(groups, a[0]) && contains(writes, a[1])
-	}},
-	{LeavesMachine, "curl or wget sending data", func(c call) bool {
-		switch c.name {
-		case "curl":
-			for _, m := range flagValue(c.args, "-X", "--request") {
-				if !strings.EqualFold(m, "GET") && !strings.EqualFold(m, "HEAD") {
-					return true
-				}
-			}
-			if flag(c.args, "G", "--get") {
-				return false // the data goes in the query string of a GET
-			}
-			return flag(c.args, "dTF", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--upload-file", "--form", "--form-string")
-		case "wget":
-			return flag(c.args, "", "--post-data", "--post-file", "--method", "--body-data", "--body-file")
 		}
 		return false
 	}},
-	{LeavesMachine, "ssh, scp, rsync, sftp", is("ssh", "scp", "rsync", "sftp")},
 
 	{LeavesMachine, "npm publish, docker push", func(c call) bool {
 		s := c.subcommand()
@@ -1277,6 +1384,55 @@ var Rules = []Rule{
 		}
 		return false
 	}},
+}
+
+type repoInfo struct {
+	branch   string   // the checked-out branch, "" when unknown or detached
+	defaults []string // main, master, and origin's HEAD branch
+}
+
+// gitRepo reads the branch and default branches of the repo around dir from its files, without
+// running git. A worktree's .git file points at its own gitdir.
+func gitRepo(dir string) repoInfo {
+	info := repoInfo{defaults: []string{"main", "master"}}
+	for d := dir; d != ""; {
+		dotgit := filepath.Join(d, ".git")
+		if st, err := os.Stat(dotgit); err == nil {
+			gitdir, common := dotgit, dotgit
+			if !st.IsDir() {
+				b, _ := os.ReadFile(dotgit)
+				g, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+				if !ok {
+					return info
+				}
+				if !filepath.IsAbs(g) {
+					g = filepath.Join(d, g)
+				}
+				gitdir, common = g, g
+				if b, err := os.ReadFile(filepath.Join(g, "commondir")); err == nil {
+					common = filepath.Join(g, strings.TrimSpace(string(b)))
+				}
+			}
+			if b, err := os.ReadFile(filepath.Join(gitdir, "HEAD")); err == nil {
+				info.branch, _ = strings.CutPrefix(strings.TrimSpace(string(b)), "ref: refs/heads/")
+				if !strings.HasPrefix(strings.TrimSpace(string(b)), "ref: refs/heads/") {
+					info.branch = "" // detached
+				}
+			}
+			if b, err := os.ReadFile(filepath.Join(common, "refs", "remotes", "origin", "HEAD")); err == nil {
+				if h, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "ref: refs/remotes/origin/"); ok {
+					info.defaults = append(info.defaults, h)
+				}
+			}
+			return info
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	return info
 }
 
 // ghArgs drops gh's global options (-R OWNER/REPO, --repo, --hostname) from the front.

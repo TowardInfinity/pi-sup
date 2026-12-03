@@ -13,6 +13,13 @@ The gate opened a supervisor dialog for every shell command, so supervisors spen
   inside `$(…)`, `eval`, `sh -c`, `find -exec` and heredocs fed to a shell are checked too. The
   list is the `Rules` table in `internal/gate/deny.go`, mirrored in the README by a test. A dialog
   that asks names its reason in `deny_rule`.
+- **A bridge, not a guardrail.** "Leaves the machine" asks only for what is public or hard to take
+  back: `git push` to the default branch (read from the repo's files; an unknown branch counts),
+  `gh pr merge`, `gh release`, `gh repo delete|archive|transfer|rename`, `gh api -X DELETE`,
+  `npm publish`, `docker push`. ssh, scp, rsync, a push to a feature branch, `gh pr create` and
+  curl sending data run and show as `auto`. A key handed to ssh (`-i`, `-F`, `IdentityFile=`) is
+  not a secret read. Replaying 21,753 bash calls from real pi sessions, the share that opens a
+  dialog went from 18.6% to under 3%.
 - **`--deny REGEX`** (repeatable) and a per-repo **`.pi-sup/deny`** file add patterns. A bad
   pattern fails `start`.
 - **`--gate=ask-all`** keeps the old behaviour: a dialog for every command.
