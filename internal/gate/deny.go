@@ -664,7 +664,7 @@ func (dl Denylist) outside(target, cwd string) bool {
 		return true
 	}
 	p := resolve(target, cwd)
-	if devStream.MatchString(p) {
+	if devStream.MatchString(filepath.ToSlash(p)) {
 		return false
 	}
 	roots := []string{os.TempDir(), "/tmp", "/private/tmp", "/var/tmp"}
