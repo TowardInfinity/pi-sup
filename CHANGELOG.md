@@ -13,6 +13,15 @@ The gate opened a supervisor dialog for every shell command, so supervisors spen
   inside `$(…)`, `eval`, `sh -c`, `find -exec` and heredocs fed to a shell are checked too. The
   list is the `Rules` table in `internal/gate/deny.go`, mirrored in the README by a test. A dialog
   that asks names its reason in `deny_rule`.
+- **`pi-sup ask "TASK"`**: delegation in one call. It starts a worker if none runs, sends the
+  task, waits, and prints pi's final reply as plain text; the next `ask` continues the same pi
+  session. A dialog prints its line and the commands that answer it, and exits 6; `ask --resume`
+  waits again. The default `--timeout` of 540 seconds stays under Claude Code's cap on one Bash call.
+- **The supervisor skill is the `ask` loop** (1,848 words to 571); watching several workers,
+  steering, models and the full dialog policy moved to `reference.md`, which `skill install` now
+  copies too. `supervisor-rules.md` got the same cut, and the setup guide's smoke test, which still
+  used a bare `wait`, now uses `ask`.
+- `skill install --force` over a linked skill dir failed once the dir held two files.
 - **A bridge, not a guardrail.** "Leaves the machine" asks only for what is public or hard to take
   back: `git push` to the default branch (read from the repo's files; an unknown branch counts),
   `gh pr merge`, `gh release`, `gh repo delete|archive|transfer|rename`, `gh api -X DELETE`,
