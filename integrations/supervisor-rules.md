@@ -16,11 +16,11 @@ pi-sup status        # state, model, session id, pid; pending_dialogs is what pi
 pi-sup watch         # run once, in the background; one line per dialog, auto-run command, idle or exit
 ```
 
-pi-sup loads its own gate into pi. A `bash` or `powershell` command runs at once unless some part
-of it destroys work, leaves the machine, changes the system, installs software, reads a secret,
+pi-sup loads its own gate into pi. A `bash` command runs at once unless some part of it destroys work, leaves the machine, changes the system, installs software, reads a secret,
 writes outside the repo, or is hard to judge. Those wait for you as a dialog titled
 `pi-sup gate: <tool>` followed by the command, and `deny_rule` starts with the category.
 Commands that ran without a dialog show in `watch` as `NAME auto ID COMMAND`.
+Every `powershell` command waits for you: the denylist reads POSIX shell only.
 
 Act only on dialogs in `pending_dialogs`. `pi-sup dialogs` also lists dialogs that were already
 answered or auto-denied, each with its `status`.

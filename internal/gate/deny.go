@@ -1487,14 +1487,15 @@ func LoadDenyFile(dir string) ([]*regexp.Regexp, error) {
 	return out, sc.Err()
 }
 
-// CommandOf returns the command a gate dialog asks about, or "" for any other dialog.
-func CommandOf(title string, options []string) string {
+// CommandOf returns the shell tool and the command a gate dialog asks about, or "" and "" for
+// any other dialog.
+func CommandOf(title string, options []string) (tool, command string) {
 	if !Owns(title, options) {
-		return ""
+		return "", ""
 	}
 	rest := strings.TrimPrefix(title, TitlePrefix)
-	if _, cmd, ok := strings.Cut(rest, "\n\n"); ok {
-		return cmd
+	if tool, cmd, ok := strings.Cut(rest, "\n\n"); ok {
+		return tool, cmd
 	}
-	return ""
+	return "", ""
 }

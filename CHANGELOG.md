@@ -21,6 +21,10 @@ The gate opened a supervisor dialog for every shell command, so supervisors spen
   not a secret read. Replaying 21,777 bash calls from real pi sessions, the share that opens a
   dialog went from 18.6% to 4.9%; 594 of the rest are one repo whose workflow pushes to main
   (2.2% without it).
+- **PowerShell still asks.** The denylist parses POSIX shell, where `\` escapes and a backtick
+  runs a command; in PowerShell a backtick escapes and `\` separates paths. So every `powershell`
+  command opens a dialog, with `deny_rule` `hard to judge: powershell commands are not checked`.
+  The replay figures above are bash calls only.
 - **`--deny REGEX`** (repeatable) and a per-repo **`.pi-sup/deny`** file add patterns. A bad
   pattern fails `start`.
 - **`--gate=ask-all`** keeps the old behaviour: a dialog for every command.

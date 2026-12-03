@@ -503,8 +503,14 @@ func (d *Daemon) openDialogLocked(rec rpc.Record) {
 		d.logf("auto-denied dialog %s (floor rule %q): %s", dg.ID, floor, oneLine(dg.Title))
 		return
 	}
-	command := gate.CommandOf(dg.Title, dg.Options)
+	tool, command := gate.CommandOf(dg.Title, dg.Options)
 	if d.deny == nil || command == "" {
+		return
+	}
+	if tool != "bash" {
+		// The denylist parses POSIX shell. PowerShell escapes with ` and keeps \ in paths, so
+		// its commands are not judged at all: they wait for the supervisor.
+		dg.Asks = "hard to judge: " + tool + " commands are not checked"
 		return
 	}
 	if why := d.deny.Check(command); why != "" {

@@ -307,7 +307,8 @@ func TestDenylistAutoAllows(t *testing.T) {
 		t.Fatalf("wait: %v", err)
 	}
 
-	for cmd, why := range map[string]string{"git push": "git push", "make migrate": "--deny"} {
+	// ps:ls is ls from the powershell tool: the denylist reads POSIX shell, so it asks.
+	for cmd, why := range map[string]string{"git push": "git push", "make migrate": "--deny", "ps:ls": "powershell commands are not checked"} {
 		if _, err := d.Prompt(context.Background(), cmd, ""); err != nil {
 			t.Fatalf("prompt: %v", err)
 		}

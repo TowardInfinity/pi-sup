@@ -53,6 +53,8 @@ the denylist. It splits the command on `&&`, `||`, `;`, `|`, `&`, parentheses an
 inside quotes, comments or heredoc bodies), looks through wrappers (`env`, `nice`, `timeout`,
 `xargs`, `if`, `do`, `{`, …), and checks each part on its own. The list is short on purpose: only
 what cannot be undone from the repo, leaves the machine, or changes it outside the repo.
+It reads POSIX shell only, so a `powershell` command always opens a dialog (`deny_rule`:
+`hard to judge: powershell commands are not checked`); on Windows, have pi use its bash tool.
 
 | Category | Asks for |
 |---|---|

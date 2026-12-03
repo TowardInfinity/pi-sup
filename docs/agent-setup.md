@@ -103,12 +103,12 @@ Add `--no-session` to either start when pi's session should not be saved.
 pi-sup status                 # state "idle", the model and thinking level you chose
 pi-sup model                  # the models pi can switch to
 pi-sup thinking               # the levels this model supports
-pi-sup prompt "Use your shell tool to run exactly: echo pi-sup-ok"
-pi-sup wait --until dialog --timeout 120
-pi-sup dialogs                # one dialog titled "pi-sup gate: bash" (or powershell)
+pi-sup prompt "Use your shell tool to run exactly: printenv HOME"
+pi-sup wait --script --until dialog --timeout 120
+pi-sup dialogs                # one dialog titled "pi-sup gate: bash", asks: reads a secret
 pi-sup answer <id> once
-pi-sup wait --until idle --timeout 120
-pi-sup last                   # mentions pi-sup-ok
+pi-sup wait --script --until idle --timeout 120
+pi-sup last                   # mentions your home directory
 ```
 
 If no dialog appears, pi ran the command without asking: stop with `pi-sup stop` and report it.

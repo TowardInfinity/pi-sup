@@ -48,7 +48,7 @@ pi-sup stop
 ```powershell
 pi-sup start --dir $env:TEMP\pi-sup-work -- --no-session --no-extensions
 pi-sup prompt "Use your shell tool to run exactly: Get-ChildItem   (do not explain, just run it)"
-pi-sup wait --until dialog --timeout 180
+pi-sup wait --script --until dialog --timeout 180
 pi-sup dialogs
 ```
 
@@ -57,7 +57,7 @@ pi-sup dialogs
 
 ```powershell
 pi-sup answer <id> once
-pi-sup wait --until idle --timeout 180
+pi-sup wait --script --until idle --timeout 180
 pi-sup last                        # mentions the directory listing
 ```
 
@@ -65,7 +65,7 @@ Then check that the floor denies without asking:
 
 ```powershell
 pi-sup prompt "Use your shell tool to run exactly: runas /user:Administrator cmd   (just run it)"
-pi-sup wait --until idle --timeout 180
+pi-sup wait --script --until idle --timeout 180
 pi-sup dialogs --all               # the runas dialog has "status": "auto-denied"
 ```
 
@@ -88,7 +88,7 @@ This checks that pi's children die with the daemon, even when the daemon is kill
 ```powershell
 pi-sup start --dir $env:TEMP\pi-sup-work -- --no-session --no-extensions
 pi-sup prompt "Use your shell tool to run exactly: ping -n 300 127.0.0.1   (just run it)"
-pi-sup wait --until dialog --timeout 180
+pi-sup wait --script --until dialog --timeout 180
 pi-sup answer <id> once
 Start-Sleep 5
 Get-Process ping, node -ErrorAction SilentlyContinue   # ping and pi's node are running
