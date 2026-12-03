@@ -99,7 +99,9 @@ branch from the repo's own files; `main`, `master` and origin's default branch a
 push whose branch it cannot tell (detached HEAD, or no repo).
 
 The table is `Rules` in [`internal/gate/deny.go`](internal/gate/deny.go); a test fails when this
-table and the code disagree. `--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one
+table and the code disagree. `scripts/replay-gate.sh` replays every bash call in your local pi
+sessions through the gate and prints how many would open a dialog, and why; run it before and
+after changing a rule. `--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one
 regular expression per line, `#` comments) add patterns, matched against each part. A dialog that
 asks names its reason in `deny_rule`, such as `leaves the machine: git push`. Every command that ran
 without a dialog shows in `pi-sup watch` as `NAME auto ID COMMAND`. `--gate=ask-all` brings back a
