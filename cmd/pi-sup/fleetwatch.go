@@ -39,6 +39,9 @@ type sessionSnap struct {
 	Name   string
 	Result pollResult
 	Status daemon.Status // only when Result is pollUp
+	// Found by the poller, so git and log reads never hold up another session's lines.
+	Repeats map[string]*commit // pending dialog id -> the branch commit it would commit again
+	Reason  string             // when Result is pollGone: the session log's shutdown reason
 }
 
 // fleet remembers what `watch --all` has reported, so each dialog prints once and each state
@@ -76,8 +79,15 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 	switch s.Result {
 	case pollGone:
 		if known && prev != "gone" {
-			out = append(out, watchEvent{Name: s.Name, Event: "gone"})
+			out = append(out, watchEvent{Name: s.Name, Event: "gone", Reason: s.Reason})
 			fl.state[s.Name] = "gone"
+		}
+		// Its dialogs cannot come back: a restarted daemon numbers new ones.
+		for key := range fl.seen {
+			if strings.HasPrefix(key, s.Name+"/") {
+				delete(fl.seen, key)
+				delete(fl.stale, key)
+			}
 		}
 		return out
 	case pollHung:
@@ -98,7 +108,7 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 		key := s.Name + "/" + dg.ID
 		if !fl.seen[key] {
 			fl.seen[key] = true
-			out = append(out, watchEvent{Name: s.Name, Event: "dialog", Dialog: &dg})
+			out = append(out, watchEvent{Name: s.Name, Event: "dialog", Dialog: &dg, Repeats: s.Repeats[dg.ID]})
 		}
 		// A dialog nobody answered is a worker blocked on a supervisor who is away, so it is
 		// reported once more: the line an --exec hook turns into a push to the owner.
@@ -179,12 +189,6 @@ func watchAll(names []string, f flags) error {
 				delete(polling, s.Name) // its poller has returned
 			}
 			for _, ev := range fl.step(s, time.Now()) {
-				switch ev.Event {
-				case "dialog":
-					ev.Repeats = dialogRepeats(s.Status.Dir, ev)
-				case "gone":
-					ev.Reason = shutdownReason(ev.Name)
-				}
 				if f.flag("json") {
 					_ = enc.Encode(ev)
 				} else {
@@ -199,8 +203,23 @@ func watchAll(names []string, f flags) error {
 // pollLoop polls one session until its daemon is gone, then returns; the main loop starts a new
 // one if the name comes back.
 func pollLoop(name string, interval time.Duration, results chan<- sessionSnap) {
+	checked := map[string]*commit{} // dialog id -> repeats, so git runs once per dialog
 	for {
 		s := pollSession(name)
+		switch s.Result {
+		case pollGone:
+			s.Reason = shutdownReason(name)
+		case pollUp:
+			s.Repeats = map[string]*commit{}
+			for _, dg := range s.Status.Pending {
+				c, ok := checked[dg.ID]
+				if !ok {
+					c = dialogRepeats(s.Status.Dir, dg)
+					checked[dg.ID] = c
+				}
+				s.Repeats[dg.ID] = c
+			}
+		}
 		results <- s
 		if s.Result == pollGone {
 			return
@@ -259,8 +278,8 @@ func shutdownReason(name string) string {
 }
 
 // dialogRepeats runs git only for a dialog that commits, so polling stays cheap.
-func dialogRepeats(dir string, ev watchEvent) *commit {
-	command := ev.Dialog.Title + "\n" + ev.Dialog.Message
+func dialogRepeats(dir string, dg daemon.Dialog) *commit {
+	command := dg.Title + "\n" + dg.Message
 	if _, ok := commitSubject(command); !ok {
 		return nil
 	}
@@ -321,11 +340,15 @@ func startHooks(command string) func(watchEvent) {
 // runHook runs the --exec command for one event, with the event's JSON on stdin and its name and
 // session in PI_SUP_EVENT and PI_SUP_NAME, so a script can push it to the owner (ntfy, a chat
 // gateway, a desktop notification). A hook that fails or runs past 30 seconds is reported and
-// killed; it never stops the watch.
-func runHook(command string, ev watchEvent) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// killed with its children; it never stops the watch.
+func runHook(command string, ev watchEvent) { runHookWithin(30*time.Second, command, ev) }
+
+func runHookWithin(limit time.Duration, command string, ev watchEvent) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := shellCommand(ctx, command)
+	// A child the hook left behind can hold its output pipe open past the kill; stop waiting.
+	cmd.WaitDelay = 2 * time.Second
 	payload, _ := json.Marshal(ev)
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = append(os.Environ(), "PI_SUP_EVENT="+ev.Event, "PI_SUP_NAME="+ev.Name)
