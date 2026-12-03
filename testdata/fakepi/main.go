@@ -8,7 +8,9 @@
 // Prompts that begin with "slow:" make it stay streaming for a moment so the tests can catch it
 // mid-run. Prompts that begin with "danger:" open a dialog whose title contains the rest of the
 // text, which is how the floor tests get a dangerous command into a dialog title. Prompts that
-// begin with "fast:" start and settle the run right behind the reply.
+// begin with "fast:" start and settle the run right behind the reply. Prompts that begin with
+// "say:" reply with the rest as pi's final message and open no dialog; every other run that opens
+// a dialog ends with the message "SELECTION=<answer>".
 package main
 
 import (
@@ -177,6 +179,16 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 	}
 
 	send(rec{"type": "agent_start"})
+	reply := func(text string) {
+		send(rec{"type": "message_end", "message": rec{"role": "assistant",
+			"content": []rec{{"type": "text", "text": text}}}})
+	}
+	if text, ok := strings.CutPrefix(msg, "say:"); ok {
+		reply(text)
+		send(rec{"type": "agent_end"})
+		send(rec{"type": "agent_settled"})
+		return
+	}
 
 	slow := strings.HasPrefix(msg, "slow:")
 	title := msg
@@ -213,6 +225,7 @@ func handle(msg string, send func(rec), replies map[string]chan string, mu *sync
 	}
 	send(rec{"type": "extension_ui_request", "id": "n-" + dialogID, "method": "notify",
 		"message": "SELECTION=" + answer, "notifyType": "info"})
+	reply("SELECTION=" + answer)
 
 	send(rec{"type": "agent_end"})
 	send(rec{"type": "agent_settled"})
