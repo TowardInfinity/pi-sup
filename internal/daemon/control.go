@@ -234,7 +234,8 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		return Response{OK: true, Data: dg}
 	case "last":
-		return Response{OK: true, Data: map[string]string{"text": d.LastAssistantText()}}
+		text, current := d.LastReply()
+		return Response{OK: true, Data: map[string]any{"text": text, "current": current}}
 	case "wait":
 		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 		if timeout <= 0 {

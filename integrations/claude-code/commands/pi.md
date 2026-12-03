@@ -9,7 +9,7 @@ The pi worker is supervised through `pi-sup`. Instance name: `$ARGUMENTS` (defau
 than one running session, do the steps below for each.
 
 1. Run `pi-sup status` for that name; its `pending_dialogs` are the dialogs pi is waiting on. If
-   `pi-sup` exits 3, pi is not running: report it and offer `pi-sup start --dir <repo>`, do not start it yourself unless asked.
+   `pi-sup` exits 3, pi is not running: report it; `pi-sup ask` starts one with the next task.
 2. If a dialog is pending: read the whole command in its `title` (`pi-sup gate: bash` then the
    command), and the `warnings` (a commit that repeats one already on the branch), judge it by the policy in the `pi-supervisor` skill, and answer it by id: `once` for a
    clearly safe command, `deny` otherwise, `stop` when pi is off track. On a policy refusal (exit 4)

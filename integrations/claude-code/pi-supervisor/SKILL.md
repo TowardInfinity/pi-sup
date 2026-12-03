@@ -22,6 +22,9 @@ pi's final reply as plain text. The next `ask` goes to the same pi session, so a
 "now do the same for lexer.go". Pass `--dir REPO` to work elsewhere and `--name N` for a second
 worker. Give each worker its own git worktree.
 
+A worker that `ask` starts has pi's full config, so pi's own sub-agents run outside pi-sup's gate.
+For a worker whose every command goes through the gate, `pi-sup start` it first (reference.md).
+
 Write tasks as a human would: the goal, the files, the check to run, and "commit when green".
 Keep each to one question or change, and name where to look: a broad brief turns into many slow
 searches. Tell pi to search with `rg` or `git grep`.
@@ -33,6 +36,8 @@ Exit codes:
 - `2`: still working after `--timeout` (default 540 seconds, under the Bash tool's 10-minute cap).
   Run `pi-sup ask --resume`. For a task you expect to run long, run `ask` with `run_in_background`
   and get on with other work.
+- `2` with "settled without replying": the run ended in an error, an abort or a stop. Read
+  `pi-sup log -n 20` and decide what to send next.
 - `3`: no worker by that name. `5`: pi died; read `pi-sup log -n 20`.
 
 ## When a command needs you

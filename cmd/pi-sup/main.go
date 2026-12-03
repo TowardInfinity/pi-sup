@@ -614,9 +614,9 @@ func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, 
 	return pos, f, nil
 }
 
-// watchHint is the next step after a start and the better tool than a wait loop. A supervisor
-// that already ran wait loops keeps doing so unless the command output says otherwise.
-const watchHint = "supervise with one `pi-sup watch` (Claude Code: in the Monitor tool) for every session, unless one is already running; it never needs re-arming"
+// watchHint is the next step after a start. A supervisor that already ran wait loops keeps doing
+// so unless the command output says otherwise.
+const watchHint = "hand pi a task with `pi-sup ask \"TASK\"` (add --name for a named worker): it waits and prints the reply. With several workers busy at once, run one `pi-sup watch` (Claude Code: in the Monitor tool) instead of a wait loop"
 
 func cmdWait(args []string) error {
 	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any", "script"})

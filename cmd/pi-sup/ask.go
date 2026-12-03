@@ -110,7 +110,11 @@ func cmdAsk(args []string) error {
 	if !last.OK {
 		return fail(codeOr(last.Code, exitNothing), "%s", last.Error)
 	}
-	text, _ := last.Data.(map[string]any)["text"].(string)
+	reply, _ := last.Data.(map[string]any)
+	if current, _ := reply["current"].(bool); !current {
+		return fail(exitNothing, "pi settled without replying to this task (an error, an abort or a stop); see pi-sup log -n 20 --name %s", name)
+	}
+	text, _ := reply["text"].(string)
 	fmt.Println(strings.TrimSpace(text))
 	return nil
 }
