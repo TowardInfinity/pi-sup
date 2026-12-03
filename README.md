@@ -293,6 +293,10 @@ commands. Wiring for the common ones ships here:
   "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
     "command": "command -v pi-sup >/dev/null && pi-sup hook session-start || true"}]}]
   ```
+  On Windows the command is
+  `powershell -NoProfile -Command \"if (Get-Command pi-sup -ErrorAction SilentlyContinue) { pi-sup hook session-start }\"`,
+  and `skill install` prints that form there. Merge the entry into an existing `SessionStart`
+  list rather than replacing it.
   `pi-sup hook session-start` reads only the state files, never a daemon, and prints nothing
   when no live worker's folder contains, or sits inside, the session's folder.
 - **Codex and opencode:** [`integrations/supervisor-rules.md`](integrations/supervisor-rules.md),

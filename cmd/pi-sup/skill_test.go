@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,27 @@ func TestSkillInstallRefusesLinkedSkillsDir(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
 		t.Fatal("wrote into the linked skills dir")
+	}
+}
+
+// The printed hook must paste into settings.json as valid JSON on each OS, and the Windows one
+// must not lean on POSIX shell syntax that cmd.exe rejects.
+func TestSessionStartHook(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		var v struct {
+			SessionStart []struct {
+				Hooks []struct{ Command string }
+			}
+		}
+		if err := json.Unmarshal([]byte("{"+sessionStartHook(goos)+"}"), &v); err != nil {
+			t.Fatalf("%s: not JSON: %v\n%s", goos, err, sessionStartHook(goos))
+		}
+		cmd := v.SessionStart[0].Hooks[0].Command
+		if !strings.Contains(cmd, "pi-sup hook session-start") {
+			t.Errorf("%s: %q does not run the hook", goos, cmd)
+		}
+		if goos == "windows" && strings.ContainsAny(cmd, "&|>") {
+			t.Errorf("windows: %q uses POSIX shell syntax", cmd)
+		}
 	}
 }

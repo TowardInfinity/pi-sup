@@ -2,30 +2,62 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/TowardInfinity/pi-sup/internal/rpc"
 )
 
-// buildFakePi compiles testdata/fakepi and returns its path.
+// buildFakePi compiles testdata/fakepi once per test binary and returns its path. One build per
+// test cost about 15 s each on a slow Windows machine; -buildvcs=false skips the git calls that
+// stamp the binary, which were most of that.
 func buildFakePi(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "fakepi")
-	if runtime.GOOS == "windows" {
-		bin += ".exe" // Windows will not exec a file without the extension
+	fakePi.once.Do(func() {
+		dir, err := os.MkdirTemp("", "fakepi")
+		if err != nil {
+			fakePi.err = err
+			return
+		}
+		fakePi.dir = dir
+		bin := filepath.Join(dir, "fakepi")
+		if runtime.GOOS == "windows" {
+			bin += ".exe" // Windows will not exec a file without the extension
+		}
+		cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../../testdata/fakepi")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fakePi.err = fmt.Errorf("build fakepi: %v\n%s", err, out)
+			return
+		}
+		fakePi.bin = bin
+	})
+	if fakePi.err != nil {
+		t.Fatal(fakePi.err)
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "../../testdata/fakepi")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fakepi: %v\n%s", err, out)
+	return fakePi.bin
+}
+
+// fakePi is the one build of testdata/fakepi; TestMain removes it.
+var fakePi struct {
+	once     sync.Once
+	dir, bin string
+	err      error
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if fakePi.dir != "" {
+		os.RemoveAll(fakePi.dir)
 	}
-	return bin
+	os.Exit(code)
 }
 
 func startDaemon(t *testing.T, bin string) (*Daemon, string) {

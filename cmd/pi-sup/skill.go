@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	pisup "github.com/TowardInfinity/pi-sup"
@@ -54,15 +55,24 @@ func cmdSkill(args []string) error {
 		fmt.Println(line)
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "settings.json")); err == nil && !bytes.Contains(b, []byte("pi-sup hook session-start")) {
-		fmt.Fprintln(os.Stderr, "pi-sup: tip: add the SessionStart hook so a restarted supervisor is told its workers are live:\n"+sessionStartHook)
+		fmt.Fprintln(os.Stderr, "pi-sup: tip: add the SessionStart hook so a restarted supervisor is told its workers are live\n"+
+			"(merge it into an existing SessionStart list rather than replacing it):\n"+sessionStartHook(runtime.GOOS))
 	}
 	return nil
 }
 
 // sessionStartHook is the settings.json entry for `pi-sup hook session-start`. pi-sup prints it
 // rather than writing it: settings.json is the owner's file, often a link into a dotfiles repo.
-const sessionStartHook = `  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
-    "command": "command -v pi-sup >/dev/null && pi-sup hook session-start || true"}]}]`
+// The POSIX form fails under cmd.exe, so Windows gets one that hands the check to Windows
+// PowerShell, which every Windows 10 and 11 machine has and any shell can start.
+func sessionStartHook(goos string) string {
+	command := `command -v pi-sup >/dev/null && pi-sup hook session-start || true`
+	if goos == "windows" {
+		command = `powershell -NoProfile -Command \"if (Get-Command pi-sup -ErrorAction SilentlyContinue) { pi-sup hook session-start }\"`
+	}
+	return `  "SessionStart": [{"hooks": [{"type": "command", "timeout": 5,
+    "command": "` + command + `"}]}]`
+}
 
 func printEmbedded(name string) error {
 	b, err := pisup.Files.ReadFile(name)
