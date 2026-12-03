@@ -20,6 +20,8 @@ const (
 	AllowSession = "Allow for session"
 	Deny         = "Deny"
 	DenyStop     = "Deny and stop"
+	// ReasonSep joins a deny label and the supervisor's reason in one answer value.
+	ReasonSep = "\n\n"
 )
 
 // Options is the option list every gate dialog carries, in order.

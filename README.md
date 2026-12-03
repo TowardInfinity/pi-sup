@@ -145,6 +145,35 @@ pi-sup start --name b --dir wt-b
 pi-sup answer --name a <id-a> deny
 pi-sup list                    # every session with its status; a crash leftover shows "not-running"
 pi-sup wait --any              # the first busy session to settle or ask; prints its status
+pi-sup watch --all             # one line per dialog, idle, exit, stale dialog or lost daemon; never exits
+```
+
+`watch --all` is the long-running form: one watch for a whole supervising session, with no
+re-arming. It polls every session's status (`--interval`, default 2 seconds), finds sessions
+started after it, and prints each dialog once, including one already pending when it starts.
+
+| Line | Means |
+|---|---|
+| `NAME dialog ID COMMAND` | a new dialog; `[repeats commit HASH "SUBJECT"]` when it would commit a topic the branch already has |
+| `NAME stale ID waiting 15m0s: COMMAND` | a dialog still unanswered after `--stale` minutes (default 15, `0` off) |
+| `NAME idle`, `NAME exited` | the worker settled, or its pi process ended |
+| `NAME unresponsive` | the daemon is there but did not answer for 5 seconds (hung or overloaded); `NAME responsive` when it answers again |
+| `NAME gone: REASON` | the daemon stopped; the reason comes from its log (`pi exited: exit status 3`, `stop requested`), and is missing when the daemon was killed outright |
+| `NAME started` | a session reported gone came back under the same name |
+
+`--exec CMD` runs `CMD` through the shell once per event, in order, with the event's JSON on stdin
+and `PI_SUP_EVENT` and `PI_SUP_NAME` set. Use it to push events to a phone or a chat:
+
+```sh
+pi-sup watch --all --exec '[ "$PI_SUP_EVENT" != stale ] || curl -s -d "$PI_SUP_NAME is waiting on you" https://ntfy.example/pi'
+```
+
+The JSON carries the full command text, so send it only to a server you control.
+
+A deny can carry a reason, which pi reads with the refused call instead of guessing why:
+
+```sh
+pi-sup answer --name a <id> deny --reason "already committed as 3f2a1c0; move on to 3f"
 ```
 
 `wait --any` waits only on sessions that are working or waiting on a dialog when it starts: an idle
@@ -163,8 +192,8 @@ commands. Wiring for the common ones ships here:
   ```sh
   pi-sup skill install     # into $CLAUDE_CONFIG_DIR, else ~/.claude; never through a link below it
   ```
-  Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and re-arms
-  the watcher.
+  Then `/pi` in Claude Code reports on the worker, answers a pending dialog by policy, and makes
+  sure one `watch --all` is running.
 - **Codex and opencode:** [`integrations/supervisor-rules.md`](integrations/supervisor-rules.md),
   added to the *supervisor's* own instruction file (`~/.codex/AGENTS.md`,
   `~/.config/opencode/AGENTS.md`). Not to the supervised repo's `AGENTS.md`: pi reads that one.

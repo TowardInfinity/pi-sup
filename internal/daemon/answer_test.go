@@ -126,3 +126,34 @@ func TestDialogTextCoversOptions(t *testing.T) {
 		t.Fatal("the floor must read the options")
 	}
 }
+
+// A deny carries its reason to the gate in the one answer; nothing else may carry a reason.
+func TestDenyWithReason(t *testing.T) {
+	dg := gateDialog("r", "pkill -f 'vite preview'")
+	payload, answered, err := buildAnswer(dg, AnswerOpts{Choice: "deny", Reason: " another worker's suite holds port 4173; wait for it "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := payload["value"]; v != gate.Deny+gate.ReasonSep+"another worker's suite holds port 4173; wait for it" {
+		t.Fatalf("value = %q", v)
+	}
+	if answered != "Deny: another worker's suite holds port 4173; wait for it" {
+		t.Fatalf("answered = %q", answered)
+	}
+	if _, _, err := buildAnswer(dg, AnswerOpts{Choice: "stop", Reason: "off track"}); err != nil {
+		t.Fatalf("stop with a reason: %v", err)
+	}
+	// A floor dialog still takes a reasoned deny.
+	if _, _, err := buildAnswer(gateDialog("f", "git push --force origin main"), AnswerOpts{Choice: "deny", Reason: "never force-push"}); err != nil {
+		t.Fatalf("deny with a reason on a floor dialog: %v", err)
+	}
+	for _, choice := range []string{"once", "session"} {
+		if _, _, err := buildAnswer(dg, AnswerOpts{Choice: choice, Reason: "x"}); !errors.Is(err, ErrUsage) {
+			t.Errorf("%s with a reason: got %v, want a usage error", choice, err)
+		}
+	}
+	other := Dialog{ID: "o", Method: "select", Title: "Pick one", Options: []string{"Deny", "Allow"}}
+	if _, _, err := buildAnswer(other, AnswerOpts{Choice: "Deny", Reason: "x"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("a reason on a dialog that is not the gate's: got %v, want a usage error", err)
+	}
+}

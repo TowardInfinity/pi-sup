@@ -32,6 +32,7 @@ Re-arm the wait after every event. `--until dialog` returns only for a dialog. A
 pi-sup answer <id> once            # allow this command once
 pi-sup answer <id> session         # allow this exact command for this pi session: say why
 pi-sup answer <id> deny            # block it; pi is told and goes on
+pi-sup answer <id> deny --reason "TEXT"   # block it and tell pi what to do instead
 pi-sup answer <id> stop            # block it and end pi's run
 pi-sup answer <id> --cancel        # dismiss, always safe (the gate treats it as deny)
 ```
@@ -74,8 +75,11 @@ pi runs as the same OS user, so it can technically answer its own dialogs; the f
 ## Several workers
 
 Every instance is `--name`-scoped: its own pi process, port, state file, logs, dialogs. Give each its
-own git worktree. `pi-sup list` shows every session; `pi-sup wait --any --timeout 900` is one
-background watch for all busy ones and prints the `name` of the session that settled or asked
+own git worktree. `pi-sup list` shows every session. `pi-sup watch --all` is one watch for the
+whole session: it never exits and prints one line per new dialog, per dialog unanswered for 15
+minutes (`stale`), per worker that goes idle or exits, and per daemon that hangs (`unresponsive`, then `responsive`),
+stops (`gone: REASON`) or comes back (`started`), so nothing needs re-arming. `pi-sup wait --any
+--timeout 900` is the one-shot form; it prints the `name` of the session that settled or asked
 (exit `2` when none is busy).
 
 ## Exit codes

@@ -15,12 +15,20 @@ import (
 
 // cmdWatch follows the daemon's event log live, one line per record, until the daemon stops.
 func cmdWatch(args []string) error {
-	pos, f, err := parseArgs(args, []string{"n", "name"}, []string{"json", "deltas"})
+	pos, f, err := parseArgs(args, []string{"n", "name", "interval", "stale", "exec"}, []string{"json", "deltas", "all"})
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
+	if f.flag("all") {
+		return watchAll(pos, f)
+	}
+	for _, all := range []string{"interval", "stale", "exec"} {
+		if _, ok := f.vals[all]; ok {
+			return fail(exitUsage, "--%s works only with watch --all", all)
+		}
+	}
 	if len(pos) > 0 {
-		return fail(exitUsage, "usage: pi-sup watch [-n N] [--json] [--deltas] [--name NAME]")
+		return fail(exitUsage, "usage: pi-sup watch [-n N] [--json] [--deltas] [--name NAME], or watch --all [NAME...]")
 	}
 	n, err := f.num("n", 20)
 	if err != nil {
