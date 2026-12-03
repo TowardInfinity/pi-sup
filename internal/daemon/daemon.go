@@ -116,10 +116,14 @@ type Daemon struct {
 	events   []rpc.Record
 	seq      uint64 // seq of the newest record in events; each stored record carries its own
 	lastText string // the newest assistant reply, kept outside the ring so eviction cannot lose it
-	dialogs  map[string]*Dialog
-	deny     *gate.Denylist // nil in ask-all mode: every gate dialog goes to the supervisor
-	answered int
-	ready    bool
+	// promptSeq counts prompts as they are written; lastTextSeq is its value when lastText was
+	// set. A run that ends with no reply (an error, a stop) leaves them apart, so the reply is
+	// not mistaken for this prompt's.
+	promptSeq, lastTextSeq uint64
+	dialogs                map[string]*Dialog
+	deny                   *gate.Denylist // nil in ask-all mode: every gate dialog goes to the supervisor
+	answered               int
+	ready                  bool
 	// runPending is true from an accepted prompt until agent_settled: pi's "started" reply
 	// arrives before agent_start, so without it a wait right after prompt would see idle.
 	runPending bool
@@ -429,6 +433,7 @@ func (d *Daemon) handle(rec rpc.Record) {
 		if msg := rec.Obj("message"); msg != nil && msg.Str("role") == "assistant" {
 			if t := textOf(msg); strings.TrimSpace(t) != "" {
 				d.lastText = boundText(t)
+				d.lastTextSeq = d.promptSeq
 			}
 		}
 	}
@@ -731,6 +736,7 @@ func (d *Daemon) Prompt(ctx context.Context, message, behavior string) (rpc.Reco
 	}
 	wasPending := d.runPending
 	d.runPending = true
+	d.promptSeq++
 	d.mu.Unlock()
 
 	cmd := rpc.Record{"type": "prompt", "message": message}
@@ -1143,4 +1149,11 @@ func (d *Daemon) LastAssistantText() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.lastText
+}
+
+// LastReply is LastAssistantText and whether pi wrote it after the newest prompt.
+func (d *Daemon) LastReply() (text string, current bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastText, d.lastText != "" && d.lastTextSeq == d.promptSeq
 }

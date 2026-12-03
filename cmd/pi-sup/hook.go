@@ -51,9 +51,10 @@ func sessionStartContext(cwd string, sessions []daemon.Session, alive func(int) 
 		return ""
 	}
 	return "pi workers supervised with pi-sup are running under this folder:\n" + strings.Join(lines, "\n") +
-		"\nIf this session supervises them and has no `pi-sup watch` stream running, start one now in the" +
-		" Monitor tool: `pi-sup watch` follows every worker, one line per dialog, idle, exit or lost daemon," +
-		" and never needs re-arming. Do not loop `pi-sup wait`. `pi-sup list` shows their state."
+		"\nIf this session supervises them: `pi-sup list` shows their state; `pi-sup ask --resume --name NAME`" +
+		" waits for the reply to a task already sent, and `pi-sup ask --name NAME \"TASK\"` sends the next." +
+		" With several busy at once and no `pi-sup watch` stream running, start one in the Monitor tool; do not" +
+		" loop `pi-sup wait`."
 }
 
 // related reports whether one of the two folders contains the other, as written or with
