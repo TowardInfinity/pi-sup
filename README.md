@@ -44,8 +44,37 @@ pi also needs a model provider configured before `start` can do anything.
 **The permission gate is built in.** pi itself asks nothing before it runs a command, so
 pi-sup carries its own small pi extension, [`internal/gate/pi-sup-gate.ts`](internal/gate/pi-sup-gate.ts),
 compiled into the binary. `start` writes it to the state directory and passes it to pi with `-e`.
-Every `bash` and `powershell` tool call then waits for the supervisor's answer. No other extension is
-needed. `--no-gate` turns it off, for when you bring your own permission extension.
+Every `bash` and `powershell` tool call then opens a dialog. No other extension is needed.
+`--no-gate` turns it off, for when you bring your own permission extension.
+
+**The denylist decides which commands reach the supervisor.** By default (`--gate=denylist`) the
+daemon answers a gate dialog with "Allow once" by itself unless some part of the command is on
+the denylist. It splits the command on `&&`, `||`, `;`, `|`, `&` and newlines, but not inside
+quotes or heredoc bodies, and checks each part on its own. A part asks when it is:
+
+- destructive: `rm -r`, `git push --force`, `git reset --hard`, `git clean`, `git rebase`,
+  `git filter-branch`/`filter-repo`, `git branch -D`;
+- publishing or remote: `git push`, `gh pr|issue|release|repo create/edit/merge/close/…`, `gh api`
+  with a method other than GET or with fields, `curl`/`wget` that send data or use a write method,
+  `ssh`, `scp`, `rsync`, `sftp`;
+- privilege or system: `sudo`, `su`, `doas`, `launchctl`, `defaults write`, `security`,
+  `systemctl`, `crontab`, `chmod`/`chown` on a path outside `--dir`;
+- an install: `brew install`, `npm|pnpm -g`, `pip install`, `uv tool install`, `cargo install`,
+  `go install`, or anything piped into a shell;
+- about secrets: a word matching `.env*`, `~/.ssh`, `~/.aws`, `*token*`, `*.pem`, `*keychain*`;
+- outside the worker: a `cd`, `>`, `>>` or `tee` target that resolves outside `--dir` (the system
+  temp dir and `/dev/*` are fine);
+- hard to judge: `eval`, `$(…)`, backticks, `bash -c`/`sh -c`, `python -c`, `node -e`, `perl -e`.
+
+The list lives in Go ([`internal/gate/deny.go`](internal/gate/deny.go)) and is tested there.
+`--deny REGEX` (repeatable) and a `.pi-sup/deny` file in `--dir` (one regular expression per line,
+`#` comments) add patterns, matched against each part. A dialog that asks names its reason in
+`deny_rule`. Every command that ran without a dialog shows in `pi-sup watch` as
+`NAME auto ID COMMAND`. `--gate=ask-all` brings back a dialog for every command. "Allow for session"
+works in both modes.
+
+A denylist cannot stop everything: a script pi writes with its `write` tool and then runs as
+`./x.sh` looks harmless. `start` prints a warning when pi does not appear to run under pi-sandbox.
 
 Another pi runner can load the same gate: `pi --mode rpc -e "$(pi-sup gate)"`. `pi-sup gate` writes
 the file to the state directory and prints its path. If `@aliou/pi-guardrails` is installed too, set
@@ -63,7 +92,7 @@ pi-sup answer  <dialog-id> --cancel                # dismiss anything, always al
 pi-sup prompt  --behavior followUp "read docs/ROADMAP.md and do task 3"
 pi-sup steer   "skip the migration, do the lint fix first"
 pi-sup abort
-pi-sup wait    --until settled|idle|dialog --timeout 300   # settled also ends on a dialog
+pi-sup wait    --script --until settled|idle|dialog --timeout 300   # for scripts; settled also ends on a dialog
 pi-sup log     -n 20
 pi-sup watch                                       # every session: one line per dialog, idle, exit
 pi-sup watch   --name pi -n 20                     # one session's event log, live, until it stops
@@ -98,7 +127,7 @@ Flags may appear before or after the message, except on `start`, which takes its
 `version`, which prints the version.
 
 Exit codes: `0` ok (a `wait` that timed out is still ok, and says `"timed_out": true`), `1` usage
-(also: a bad `--name`, `steer` without exactly one message, `wait --timeout 0`), `2` nothing pending
+(also: a bad `--name`, `steer` without exactly one message, `wait` without `--script`, `wait --timeout 0`), `2` nothing pending
 or the request failed (also: a daemon already running for that name), `3` no daemon, `4` refused by
 policy or token, `5` pi died mid-request.
 
@@ -128,7 +157,7 @@ fields trimmed):
 ```
 $ pi-sup prompt "run the tests"
 {"disposition": "started"}
-$ pi-sup wait --until settled --timeout 300
+$ pi-sup wait --script --until settled --timeout 300
 {"state": "waiting-on-dialog", "run_pending": true, "pending_dialogs": [{"id": "dlg-17961…",
   "method": "select", "title": "pi-sup gate: bash\n\nrun the tests",
   "options": ["Allow once", "Allow for session", "Deny", "Deny and stop"], "status": "pending"}], …}
@@ -146,7 +175,7 @@ pi-sup start --name a --dir wt-a
 pi-sup start --name b --dir wt-b
 pi-sup answer --name a <id-a> deny
 pi-sup list                    # every session with its status; a crash leftover shows "not-running"
-pi-sup wait --any              # the first busy session to settle or ask; prints its status
+pi-sup wait --script --any     # the first busy session to settle or ask; prints its status
 pi-sup watch                   # one line per dialog, idle, exit, stale dialog or lost daemon; never exits
 ```
 
@@ -157,7 +186,8 @@ workers. `watch a b` limits it to those names; `--all` is the v0.3 spelling and 
 
 | Line | Means |
 |---|---|
-| `NAME dialog ID COMMAND` | a new dialog; `[repeats commit HASH "SUBJECT"]` when it would commit a topic the branch already has |
+| `NAME dialog ID COMMAND` | a new dialog; `[asks: RULE]` names the denylist entry that sent it to you; `[repeats commit HASH "SUBJECT"]` when it would commit a topic the branch already has |
+| `NAME auto ID COMMAND` | a command that ran without a dialog because no part of it is on the denylist (only those after the watch first saw the session) |
 | `NAME stale ID waiting 15m0s: COMMAND` | a dialog still unanswered after `--stale` minutes (default 15, `0` off) |
 | `NAME idle`, `NAME exited` | the worker settled, or its pi process ended |
 | `NAME unresponsive` | the daemon is there but did not answer for 5 seconds (hung or overloaded); `NAME responsive` when it answers again |
@@ -179,7 +209,7 @@ A deny can carry a reason, which pi reads with the refused call instead of guess
 pi-sup answer --name a <id> deny --reason "already committed as 3f2a1c0; move on to 3f"
 ```
 
-`wait --any` waits only on sessions that are working or waiting on a dialog when it starts: an idle
+`wait --script --any` waits only on sessions that are working or waiting on a dialog when it starts: an idle
 one would end the wait at once, every time. With no busy session it exits `2`. `wait --any a b`
 limits it to those names.
 
@@ -238,9 +268,9 @@ To see what pi is doing, as tmux used to show, run `pi-sup watch --name NAME`.
   created `0700` and holds, per name, `<name>.state.json` (the loopback port and a random 192-bit
   token), `<name>.log` (pi's stderr) and `<name>.daemon.log` (the daemon's own output), all `0600`.
   Every CLI call is one authenticated JSON request.
-- **The gate asks; the supervisor decides.** Every shell command reaches the supervising agent,
-  which already knows the task and judges the command in that context. pi-sup does not try to
-  second-guess it with a long list of patterns.
+- **The gate asks; the supervisor decides.** A command on the denylist reaches the supervising
+  agent, which already knows the task and judges the command in that context. The rest run at
+  once and are logged, so the supervisor reviews what matters instead of every `ls`.
 - **The floor.** Six rules cover commands that no supervisor should approve unattended: privilege
   escalation (`sudo`, `su`, `doas`, `runas`), running downloaded code (`curl … | sh`,
   `sh -c "$(curl …)"`, `irm … | iex`), recursive deletes of `/`, `~` or a drive root, force
@@ -270,6 +300,8 @@ To see what pi is doing, as tmux used to show, run `pi-sup watch --name NAME`.
 | `--nudge` | nudge text override |
 | `--no-auto-deny` | leave dialogs that break the floor pending for a human instead of auto-denying |
 | `--no-gate` | do not load the built-in gate (use only with your own permission extension) |
+| `--gate` | `denylist` (default): commands off the denylist run without a dialog; `ask-all`: a dialog for every command |
+| `--deny` | a regular expression added to the denylist, matched against each part of a command (repeatable); also read from `.pi-sup/deny` |
 | `-- <args>` | everything after `--` is passed to pi (`--no-session`, `--no-extensions`, `--model …`, `--thinking …`) |
 
 Environment: `PI_SUP_STATE` (state dir), `PI_SUP_BIN` (pi binary).
@@ -297,8 +329,9 @@ manual check for a real Windows machine.
 
 ## Security
 
-Read [SECURITY.md](SECURITY.md). Short version: the gate makes every shell command wait for the
-supervisor, and the floor stops a supervisor from approving the worst of them. Neither is a sandbox.
+Read [SECURITY.md](SECURITY.md). Short version: the gate makes every denylisted shell command wait
+for the supervisor (every command with `--gate=ask-all`), and the floor stops a supervisor from
+approving the worst of them. Neither is a sandbox.
 pi's other tools (`write`, `edit`) are not gated, and the model still runs with your privileges.
 
 ## Status

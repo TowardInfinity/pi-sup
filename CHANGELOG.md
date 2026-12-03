@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+The gate opened a supervisor dialog for every shell command, so supervisors spent their time on
+`ls` and `go test` (#4). Now only commands on a denylist reach them.
+
+- **Denylist gate, the new default.** The daemon splits each gated command on `&&`, `||`, `;`, `|`,
+  `&` and newlines (not inside quotes or heredoc bodies) and answers "Allow once" itself unless a
+  part is destructive, publishes, escalates privilege, installs, touches secrets, writes or `cd`s
+  outside `--dir`, or is hard to judge (`$(…)`, `eval`, `bash -c`, `python -c`, …). The list is Go
+  code in `internal/gate/deny.go`. A dialog that asks names its reason in `deny_rule`.
+- **`--deny REGEX`** (repeatable) and a per-repo **`.pi-sup/deny`** file add patterns. A bad
+  pattern fails `start`.
+- **`--gate=ask-all`** keeps the old behaviour: a dialog for every command.
+- **`watch` prints `NAME auto ID COMMAND`** for each command that ran without a dialog, and
+  `[asks: RULE]` on a dialog. `status` carries the newest 50 as `auto_allowed`.
+- **`start` warns** when pi does not seem to run under pi-sandbox, since a denylist cannot judge a
+  script pi wrote and then runs.
+- **`wait` needs `--script`.** Supervising agents kept looping `wait` and missed other workers'
+  events between two waits. `wait` without `--script` is now a usage error that points to `watch`;
+  scripts add the flag. The stderr tip after each wait is gone.
+
 ## v0.4.0 — 2026-12-03
 
 A supervisor that restarted or compacted kept re-arming `pi-sup wait` per dialog, because only the

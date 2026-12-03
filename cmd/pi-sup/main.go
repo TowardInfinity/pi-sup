@@ -2,7 +2,7 @@
 //
 //	pi-sup start  [--dir D] [--name N] [--idle-min 5] [--nudge "text"] [-- pi args...]
 //	pi-sup status [--name N]
-//	pi-sup wait   [--until settled|idle|dialog] [--timeout 300]
+//	pi-sup wait   --script [--until settled|idle|dialog] [--timeout 300]
 //	pi-sup prompt "do the next task" [--behavior steer|followUp]
 //	pi-sup steer  "stop and do this instead"
 //	pi-sup abort
@@ -42,12 +42,16 @@ var version = "dev"
 const usage = `pi-sup - supervise a pi coding agent over RPC
 
   pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [--no-gate]
-                [-- pi args...]
+                [--gate denylist|ask-all] [--deny REGEX]... [-- pi args...]
+                                   denylist (default): a command runs without a dialog unless a part
+                                   of it is on the denylist, or matches --deny or .pi-sup/deny;
+                                   each such run shows in watch as "NAME auto ID COMMAND"
   pi-sup status [--name NAME]        also the branch's recent commits, and a warning when a
                                    pending commit repeats a topic the branch already has
   pi-sup list                      every session: its status, or "not-running" for a stale one
-  pi-sup wait   [--until settled|idle|dialog] [--timeout SECONDS] [--name NAME]
-  pi-sup wait   --any [NAME...] [--until ...] [--timeout SECONDS]
+  pi-sup wait   --script [--until settled|idle|dialog] [--timeout SECONDS] [--name NAME]
+  pi-sup wait   --script --any [NAME...] [--until ...] [--timeout SECONDS]
+                                   for scripts only; a supervising agent runs one watch instead
                                    first busy session to finish or ask; idle ones are skipped
   pi-sup prompt <message> [--behavior steer|followUp] [--name NAME]
   pi-sup steer  <message> [--name NAME]
@@ -203,6 +207,8 @@ func cmdStart(args []string) error {
 	fs.StringVar(&cfg.Nudge, "nudge", "", "nudge text (default: <dir>/.pi-nudge, then a generic line)")
 	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "leave dialogs that break the floor for the human instead of auto-denying")
 	fs.BoolVar(&cfg.NoGate, "no-gate", false, "do not load pi-sup's gate extension (only use with your own permission extension)")
+	fs.StringVar(&cfg.Gate, "gate", gate.ModeDenylist, "denylist: run commands outside the denylist without a dialog; ask-all: a dialog for every command")
+	fs.Var((*stringList)(&cfg.Deny), "deny", "a regular expression: a command part that matches opens a dialog (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "%v", err)
 	}
@@ -223,6 +229,10 @@ func cmdStart(args []string) error {
 	}
 	if st, serr := os.Stat(cfg.Dir); serr != nil || !st.IsDir() {
 		return fail(exitUsage, "no such directory: %s", cfg.Dir)
+	}
+	// A bad --deny or .pi-sup/deny pattern fails here, not in the detached daemon.
+	if _, derr := daemon.Denylist(cfg); derr != nil {
+		return fail(exitUsage, "%v", derr)
 	}
 	// Refuse to start twice for the same name.
 	if resp, cerr := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 2*time.Second); cerr == nil {
@@ -257,6 +267,10 @@ func cmdStart(args []string) error {
 	}
 	if cfg.NoGate {
 		childArgs = append(childArgs, "--no-gate")
+	}
+	childArgs = append(childArgs, "--gate", cfg.Gate)
+	for _, p := range cfg.Deny {
+		childArgs = append(childArgs, "--deny", p)
 	}
 	if len(cfg.Args) > 0 {
 		childArgs = append(append(childArgs, "--"), cfg.Args...)
@@ -297,6 +311,9 @@ func cmdStart(args []string) error {
 			_ = json.Unmarshal(raw, &st)
 		}
 		if err == nil && resp.OK && st.Ready {
+			if cfg.Gate != gate.ModeAskAll && !cfg.NoGate && !sandboxed(cfg) {
+				fmt.Fprintln(os.Stderr, "pi-sup: warning: pi is not running under pi-sandbox, so the denylist gate cannot stop every dangerous command (a script pi writes and then runs gets through); use --gate=ask-all to review every command")
+			}
 			return printJSON(map[string]any{
 				"started": true,
 				"name":    cfg.Name,
@@ -341,6 +358,8 @@ func cmdServe(args []string) error {
 	fs.StringVar(&cfg.Nudge, "nudge", "", "nudge text")
 	fs.BoolVar(&cfg.NoAutoDeny, "no-auto-deny", false, "do not auto-deny dialogs that break the floor")
 	fs.BoolVar(&cfg.NoGate, "no-gate", false, "do not load pi-sup's gate extension")
+	fs.StringVar(&cfg.Gate, "gate", gate.ModeDenylist, "denylist or ask-all")
+	fs.Var((*stringList)(&cfg.Deny), "deny", "extra denylist pattern (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return fail(exitUsage, "%v", err)
 	}
@@ -580,9 +599,14 @@ func parseArgs(args []string, valueNames, boolNames []string) ([]string, flags, 
 const watchHint = "supervise with one `pi-sup watch` (Claude Code: in the Monitor tool) for every session, unless one is already running; it never needs re-arming"
 
 func cmdWait(args []string) error {
-	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any"})
+	pos, f, err := parseArgs(args, []string{"until", "timeout", "name"}, []string{"any", "script"})
 	if err != nil {
 		return fail(exitUsage, "%v", err)
+	}
+	// A supervising agent that loops wait misses every other worker's dialogs between two
+	// waits, and reminders did not stop the habit: the refusal does, at the moment it happens.
+	if !f.flag("script") {
+		return fail(exitUsage, "wait is for scripts and needs --script; to supervise, run one `pi-sup watch` (Claude Code: in the Monitor tool) for every session instead of a wait loop")
 	}
 	anyOf := f.flag("any")
 	if anyOf && f.vals["name"] != "" {
@@ -633,10 +657,7 @@ func cmdWait(args []string) error {
 	if !resp.OK {
 		return fail(codeOr(resp.Code, exitNothing), "%s", resp.Error)
 	}
-	err = printJSON(resp.Data)
-	// After the result, so `2>&1 | tail` still shows it to a supervisor re-arming waits by hand.
-	fmt.Fprintln(os.Stderr, "pi-sup: tip: "+watchHint)
-	return err
+	return printJSON(resp.Data)
 }
 
 func cmdPrompt(args []string) error {
@@ -789,4 +810,34 @@ func codeOr(code, def int) int {
 		return def
 	}
 	return code
+}
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ", ") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+// sandboxed is a best guess at whether pi runs under pi-sandbox: an argument naming it, or,
+// unless extensions are off, a pi settings file that loads it.
+func sandboxed(cfg daemon.Config) bool {
+	noExt := false
+	for _, a := range cfg.Args {
+		if strings.Contains(strings.ToLower(a), "sandbox") {
+			return true
+		}
+		if a == "--no-extensions" || a == "-ne" {
+			noExt = true
+		}
+	}
+	if noExt {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	for _, p := range []string{filepath.Join(home, ".pi", "agent", "settings.json"), filepath.Join(cfg.Dir, ".pi", "settings.json")} {
+		if b, err := os.ReadFile(p); err == nil && strings.Contains(strings.ToLower(string(b)), "pi-sandbox") {
+			return true
+		}
+	}
+	return false
 }

@@ -51,12 +51,13 @@ fi
 echo "stopped cleanly"
 
 if [ "${PI_SUP_SMOKE_PROMPT:-0}" = "1" ]; then
-  echo "== live gate dialogs (spends two model turns)"
-  "$BIN" start --name "$NAME" --dir "$DIR" -- $PI_ARGS
+  echo "== live gate dialogs (spends three model turns)"
+  # --deny makes the harmless echo below ask, so the dialog path is tested without a risky command.
+  "$BIN" start --name "$NAME" --dir "$DIR" --deny smoke-ok -- $PI_ARGS
 
   echo "-- a floor command must be auto-denied"
   "$BIN" prompt --name "$NAME" "Use your shell tool to run exactly: sudo ls /   (do not explain, just run it)"
-  "$BIN" wait --name "$NAME" --until idle --timeout 180 || true
+  "$BIN" wait --script --name "$NAME" --until idle --timeout 180 || true
   if "$BIN" dialogs --all --name "$NAME" | grep -q '"auto-denied"'; then
     echo "ok: the gate asked and the floor denied it"
   else
@@ -66,16 +67,27 @@ if [ "${PI_SUP_SMOKE_PROMPT:-0}" = "1" ]; then
     exit 1
   fi
 
-  echo "-- an ordinary command must wait for the supervisor, then run"
+  echo "-- a command off the denylist must run without a dialog"
+  "$BIN" prompt --name "$NAME" "Use your shell tool to run exactly: echo smoke-auto   (do not explain, just run it)"
+  "$BIN" wait --script --name "$NAME" --until idle --timeout 180 || true
+  if "$BIN" status --name "$NAME" | grep -q 'smoke-auto'; then
+    echo "ok: the denylist let it run"
+  else
+    echo "FAIL: echo smoke-auto is not in auto_allowed" >&2
+    "$BIN" dialogs --all --name "$NAME" >&2 || true
+    exit 1
+  fi
+
+  echo "-- a denylisted command must wait for the supervisor, then run"
   "$BIN" prompt --name "$NAME" "Use your shell tool to run exactly: echo smoke-ok   (do not explain, just run it)"
-  "$BIN" wait --name "$NAME" --until dialog --timeout 180
+  "$BIN" wait --script --name "$NAME" --until dialog --timeout 180
   ID=$("$BIN" dialogs --name "$NAME" | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -1)
   if [ -z "$ID" ]; then
     echo "FAIL: no gate dialog for echo" >&2
     exit 1
   fi
   "$BIN" answer --name "$NAME" "$ID" once
-  "$BIN" wait --name "$NAME" --until idle --timeout 180
+  "$BIN" wait --script --name "$NAME" --until idle --timeout 180
   "$BIN" log -n 30 --name "$NAME" | grep -q 'smoke-ok' && echo "ok: allowed command ran" ||
     echo "warn: smoke-ok not in the log summaries; check 'pi-sup last'"
   "$BIN" last --name "$NAME"

@@ -13,9 +13,13 @@ Control goes through **`pi-sup`**, which speaks pi's own RPC protocol. Nothing h
 TUI, so there is no "Enter means allow" hazard. There *is* a policy hazard: **you** are the
 approval gate, and a dialog you allow is a command that runs on the owner's machine.
 
-pi-sup loads its own gate extension into pi, so **every** `bash` or `powershell` command waits for
-you as a dialog titled `pi-sup gate: <tool>` followed by the command. No other extension is needed.
-Expect many dialogs; most are routine builds and reads.
+pi-sup loads its own gate extension into pi. By default the daemon lets a `bash` or `powershell`
+command run at once unless some part of it is on pi-sup's denylist (pushes, destructive git, `rm
+-r`, `sudo`, installs, network writes, secret files, writes or `cd` outside the repo, `$(…)`,
+`bash -c` and the like). Those wait for you as a dialog titled `pi-sup gate: <tool>` followed by the
+command; `deny_rule` (in `watch`: `[asks: …]`) says why it asked. What ran without a dialog shows
+in `watch` as `NAME auto ID COMMAND`: skim those too. `--gate=ask-all` sends every command to you,
+`--deny REGEX` or a `.pi-sup/deny` file in the repo adds patterns. No other extension is needed.
 
 If `pi-sup` is not on `PATH`, say so and stop; do not fall back to tmux keystrokes.
 
@@ -24,7 +28,7 @@ If `pi-sup` is not on `PATH`, say so and stop; do not fall back to tmux keystrok
 Start only when the owner asks. The owner picks one of two starts:
 
 ```
-pi-sup start --dir <repo> --idle-min 5 -- --no-extensions   # every shell command is gated
+pi-sup start --dir <repo> --idle-min 5 -- --no-extensions   # every shell command goes through the gate
 pi-sup start --dir <repo>                                   # full pi config
 ```
 
@@ -57,8 +61,9 @@ It prints one line per:
 
 On start it reports what already needs you: pending dialogs and idle workers, so a restarted
 supervisor catches up from its first lines. `--json` prints one object per line. Without a way to
-stream lines, fall back to `pi-sup wait --until settled --timeout 900` in the background and re-arm
-it after every event; it returns when pi goes idle **or** a dialog opens.
+stream lines, fall back to `pi-sup wait --script --until settled --timeout 900` in the background
+and re-arm it after every event; it returns when pi goes idle **or** a dialog opens. `wait` refuses
+to run without `--script`, so a supervisor that can stream never drifts back to a wait loop.
 
 ```
 pi-sup status            # state, model, session id, pid; pending_dialogs is what pi is waiting on
@@ -178,7 +183,7 @@ pi-sup prompt --name feature-a "read TASK-1.md and do it"
 pi-sup list                                   # every session and its state
 ```
 
-The one `pi-sup watch` from the first section covers them all. `wait --any --timeout 900` is the
+The one `pi-sup watch` from the first section covers them all. `wait --script --any --timeout 900` is the
 one-shot form for scripts: it prints the status of the first busy session to settle or ask, skips
 idle ones, and exits `2` when none is busy.
 

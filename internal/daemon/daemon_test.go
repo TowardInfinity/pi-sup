@@ -32,7 +32,7 @@ func startDaemon(t *testing.T, bin string) (*Daemon, string) {
 	t.Helper()
 	dir := t.TempDir()
 	stateDir := t.TempDir()
-	d := New(Config{Name: "t", Bin: bin, Dir: dir, StateDir: stateDir})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: bin, Dir: dir, StateDir: stateDir})
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("start daemon: %v", err)
 	}
@@ -154,7 +154,7 @@ func startDaemonWith(t *testing.T, bin string, noAutoDeny bool) (*Daemon, string
 	t.Helper()
 	dir := t.TempDir()
 	stateDir := t.TempDir()
-	d := New(Config{Name: "t2", Bin: bin, Dir: dir, StateDir: stateDir, NoAutoDeny: noAutoDeny})
+	d := New(Config{Gate: "ask-all", Name: "t2", Bin: bin, Dir: dir, StateDir: stateDir, NoAutoDeny: noAutoDeny})
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("start daemon: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestControlProtocolRoundTrip(t *testing.T) {
 func TestChildExitShutsDown(t *testing.T) {
 	bin := buildFakePi(t)
 	stateDir := t.TempDir()
-	d := New(Config{Name: "t3", Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
+	d := New(Config{Gate: "ask-all", Name: "t3", Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestFastRunSettlesIdle(t *testing.T) {
 func TestGateIsLoaded(t *testing.T) {
 	for _, noGate := range []bool{false, true} {
 		stateDir := t.TempDir()
-		d := New(Config{Name: "g", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: stateDir, NoGate: noGate})
+		d := New(Config{Gate: "ask-all", Name: "g", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: stateDir, NoGate: noGate})
 		if err := d.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -275,5 +275,71 @@ func TestGateIsLoaded(t *testing.T) {
 		if _, err := os.Stat(ext); (err == nil) == noGate {
 			t.Errorf("no_gate=%v: extension file present=%v", noGate, err == nil)
 		}
+	}
+}
+
+// In denylist mode, the default, the daemon answers a gate dialog itself when no part of the
+// command is on the denylist, and leaves the rest to the supervisor with the reason it asks.
+func TestDenylistAutoAllows(t *testing.T) {
+	stateDir := t.TempDir()
+	d := New(Config{Name: "dl", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: stateDir, Deny: []string{`^make migrate`}})
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	t.Cleanup(d.Shutdown)
+
+	if _, err := d.Prompt(context.Background(), "go test ./... 2>&1 | tail -15", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "auto-allowed dialog", func() bool { return len(d.Status().AutoAllowed) == 1 })
+	if st := d.Status(); len(st.Pending) != 0 || st.AutoAllowed[0].Answer != "Allow once" {
+		t.Fatalf("an allowed command reached the supervisor: %+v", st)
+	}
+	waitFor(t, "pi told Allow once", func() bool {
+		for _, r := range d.Log(200) {
+			if r.Str("message") == "SELECTION=Allow once" {
+				return true
+			}
+		}
+		return false
+	})
+	if _, err := d.Wait(context.Background(), "settled", 10*time.Second); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+
+	for cmd, why := range map[string]string{"git push": "git push", "make migrate": "--deny"} {
+		if _, err := d.Prompt(context.Background(), cmd, ""); err != nil {
+			t.Fatalf("prompt: %v", err)
+		}
+		waitFor(t, "dialog for "+cmd, func() bool { return len(d.Status().Pending) == 1 })
+		pending := d.Status().Pending[0]
+		if !strings.Contains(pending.Asks, why) {
+			t.Fatalf("%s: deny_rule = %q, want it to name %q", cmd, pending.Asks, why)
+		}
+		if _, err := d.Answer(pending.ID, "deny"); err != nil {
+			t.Fatalf("deny: %v", err)
+		}
+		if _, err := d.Wait(context.Background(), "settled", 10*time.Second); err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+	}
+}
+
+// --gate=ask-all keeps the old gate: a dialog even for ls.
+func TestAskAllAsksForLs(t *testing.T) {
+	d := New(Config{Gate: "ask-all", Name: "aa", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: t.TempDir()})
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	t.Cleanup(d.Shutdown)
+	if _, err := d.Prompt(context.Background(), "ls", ""); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitFor(t, "dialog for ls", func() bool { return len(d.Status().Pending) == 1 })
+	if n := len(d.Status().AutoAllowed); n != 0 {
+		t.Fatalf("ask-all auto-allowed %d commands", n)
+	}
+	if _, err := Denylist(Config{Gate: "nope"}); err == nil {
+		t.Fatal("an unknown --gate mode must fail")
 	}
 }

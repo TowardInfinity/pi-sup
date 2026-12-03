@@ -14,12 +14,13 @@ import (
 	"time"
 
 	"github.com/TowardInfinity/pi-sup/internal/daemon"
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 )
 
 // watchEvent is one line of `watch --all`: something a supervisor has to act on.
 type watchEvent struct {
 	Name    string         `json:"name"`
-	Event   string         `json:"event"` // dialog | stale | idle | exited | started | unresponsive | responsive | gone
+	Event   string         `json:"event"` // dialog | auto | stale | idle | exited | started | unresponsive | responsive | gone
 	Dialog  *daemon.Dialog `json:"dialog,omitempty"`
 	Repeats *commit        `json:"repeats_commit,omitempty"`
 	Reason  string         `json:"reason,omitempty"` // why a gone daemon shut down, from its log
@@ -109,6 +110,17 @@ func (fl *fleet) step(s sessionSnap, now time.Time) []watchEvent {
 	}
 	if prev == "gone" {
 		out = append(out, watchEvent{Name: s.Name, Event: "started"})
+	}
+	// Commands the denylist let run without a dialog, once each. Those from before a session was
+	// first seen are history, not news: a restarted watch would replay up to fifty of them.
+	for _, dg := range s.Status.AutoAllowed {
+		key := s.Name + "/" + dg.ID
+		if !fl.seen[key] {
+			fl.seen[key] = true
+			if known {
+				out = append(out, watchEvent{Name: s.Name, Event: "auto", Dialog: &dg})
+			}
+		}
 	}
 	for _, dg := range s.Status.Pending {
 		key := s.Name + "/" + dg.ID
@@ -302,22 +314,34 @@ func watchEventLine(ev watchEvent, now time.Time) string {
 		}
 		return ev.Name + " " + ev.Event
 	}
+	if ev.Event == "auto" {
+		return fmt.Sprintf("%s auto %s %s", ev.Name, ev.Dialog.ID, oneLineCut(gate.CommandOf(ev.Dialog.Title, ev.Dialog.Options)))
+	}
 	text := strings.TrimPrefix(ev.Dialog.Title, "pi-sup gate: ")
 	if ev.Dialog.Message != "" {
 		text += "\n" + ev.Dialog.Message
 	}
-	text = strings.Join(strings.Fields(strings.ReplaceAll(text, "\n", " ⏎ ")), " ")
-	if r := []rune(text); len(r) > 300 {
-		text = string(r[:299]) + "…"
-	}
+	text = oneLineCut(text)
 	if ev.Event == "stale" {
 		return fmt.Sprintf("%s stale %s waiting %s: %s", ev.Name, ev.Dialog.ID, now.Sub(ev.Dialog.OpenedAt).Round(time.Second), text)
 	}
 	line := fmt.Sprintf("%s dialog %s %s", ev.Name, ev.Dialog.ID, text)
+	if ev.Dialog.Asks != "" {
+		line += " [asks: " + ev.Dialog.Asks + "]"
+	}
 	if ev.Repeats != nil {
 		line += fmt.Sprintf(" [repeats commit %s %q]", ev.Repeats.Hash, ev.Repeats.Subject)
 	}
 	return line
+}
+
+// oneLineCut puts text on one line, newlines shown as ⏎, at most 300 characters.
+func oneLineCut(text string) string {
+	text = strings.Join(strings.Fields(strings.ReplaceAll(text, "\n", " ⏎ ")), " ")
+	if r := []rune(text); len(r) > 300 {
+		text = string(r[:299]) + "…"
+	}
+	return text
 }
 
 // startHooks returns the function that hands each event to the --exec command. One worker runs

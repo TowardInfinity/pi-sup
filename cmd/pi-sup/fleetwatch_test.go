@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TowardInfinity/pi-sup/internal/daemon"
+	"github.com/TowardInfinity/pi-sup/internal/gate"
 )
 
 func up(name, state string, dialogIDs ...string) sessionSnap {
@@ -367,5 +368,33 @@ func TestSessionStartContext(t *testing.T) {
 		if strings.Contains(got, "dead") || strings.Contains(got, "far") {
 			t.Fatalf("cwd %s: %q names a dead or unrelated worker", tc.cwd, got)
 		}
+	}
+}
+
+// Commands the denylist let through show as auto lines, once each, from the second poll on.
+func TestFleetReportsAutoAllowed(t *testing.T) {
+	fl := newFleet(0)
+	auto := func(ids ...string) sessionSnap {
+		s := up("a", "working")
+		for _, id := range ids {
+			s.Status.AutoAllowed = append(s.Status.AutoAllowed, daemon.Dialog{ID: id, Title: gate.TitlePrefix + "bash\n\ngo test ./...", Options: gate.Options, Status: "auto-allowed"})
+		}
+		return s
+	}
+	for i, p := range []struct {
+		snap sessionSnap
+		want []string
+	}{
+		{auto("old"), []string{}}, // history from before the watch
+		{auto("old", "n1"), []string{"a auto n1"}},
+		{auto("old", "n1"), []string{}},
+	} {
+		if got := eventKeys(stepAll(fl, []sessionSnap{p.snap}, time.Now())); !reflect.DeepEqual(got, p.want) {
+			t.Fatalf("poll %d: got %v, want %v", i, got, p.want)
+		}
+	}
+	ev := watchEvent{Name: "a", Event: "auto", Dialog: &auto("x").Status.AutoAllowed[0]}
+	if got := watchEventLine(ev, time.Now()); got != "a auto x go test ./..." {
+		t.Fatalf("line = %q", got)
 	}
 }

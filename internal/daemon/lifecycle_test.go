@@ -52,7 +52,7 @@ func TestSettledReturnsOnDialog(t *testing.T) {
 // Once pi settles, a dialog nobody answered can never be answered: it must not stay pending and
 // wedge status and the nudger forever.
 func TestDialogsExpireOnSettle(t *testing.T) {
-	d := New(Config{Name: "t", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: t.TempDir()})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: buildFakePi(t), Dir: t.TempDir(), StateDir: t.TempDir()})
 	d.handle(rpcRecord("extension_ui_request", map[string]any{
 		"id": "dlg-1", "method": "select", "title": "Permission required", "options": []any{"Allow", "Deny"},
 	}))
@@ -76,7 +76,7 @@ func TestDialogsExpireOnSettle(t *testing.T) {
 func TestStopClosesPiFirst(t *testing.T) {
 	bin := buildFakePi(t)
 	stateDir := t.TempDir()
-	d := New(Config{Name: "t4", Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
+	d := New(Config{Gate: "ask-all", Name: "t4", Bin: bin, Dir: t.TempDir(), StateDir: stateDir})
 	if err := d.Start(context.Background()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestStopClosesPiFirst(t *testing.T) {
 
 // `last` must return the whole reply, not the 160-character preview `log` shows.
 func TestLastAssistantText(t *testing.T) {
-	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
 	long := strings.Repeat("detail ", 100)
 	d.handle(rpcRecord("message_end", map[string]any{
 		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": long}}},
@@ -122,7 +122,7 @@ func rpcRecord(typ string, fields map[string]any) map[string]any {
 func TestSecondDaemonForANameIsRefused(t *testing.T) {
 	bin := buildFakePi(t)
 	stateDir := t.TempDir()
-	cfg := Config{Name: "dup", Bin: bin, Dir: t.TempDir(), StateDir: stateDir}
+	cfg := Config{Gate: "ask-all", Name: "dup", Bin: bin, Dir: t.TempDir(), StateDir: stateDir}
 
 	first := New(cfg)
 	if err := first.Start(context.Background()); err != nil {
@@ -161,7 +161,7 @@ func TestValidName(t *testing.T) {
 // A long streamed reply is one message_update per delta. They must not push the last finished
 // reply, or the tool calls before it, out of the event ring.
 func TestStreamingDeltasDoNotFloodTheLog(t *testing.T) {
-	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
 	d.handle(rpcRecord("tool_execution_start", map[string]any{"toolName": "bash"}))
 	d.handle(rpcRecord("message_end", map[string]any{
 		"message": map[string]any{"role": "assistant", "content": "first reply"},
@@ -181,7 +181,7 @@ func TestStreamingDeltasDoNotFloodTheLog(t *testing.T) {
 
 // A reply over the ring's per-record bound must still be what `last` returns, not the one before.
 func TestLastIsTheNewestReplyEvenWhenLong(t *testing.T) {
-	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
 	d.handle(rpcRecord("message_end", map[string]any{"message": map[string]any{"role": "assistant", "content": "old"}}))
 	long := strings.Repeat("x", 100<<10)
 	d.handle(rpcRecord("message_end", map[string]any{"message": map[string]any{"role": "assistant", "content": long}}))
@@ -193,7 +193,7 @@ func TestLastIsTheNewestReplyEvenWhenLong(t *testing.T) {
 // watch follows the log by seq: it gets each record once, waits for the next one, and learns
 // when records it never saw fell out of the ring.
 func TestEventsSince(t *testing.T) {
-	d := New(Config{Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
+	d := New(Config{Gate: "ask-all", Name: "t", Bin: "pi", Dir: t.TempDir(), StateDir: t.TempDir()})
 	if page := d.EventsSince(context.Background(), 0, 0, 10*time.Millisecond); len(page.Events) != 0 || page.Next != 0 {
 		t.Fatalf("empty log: %+v", page)
 	}
