@@ -120,7 +120,29 @@ its `features.permissionGate` to `false`: its file policies keep working, and ea
 
 ## Use
 
+The short path is one call per task, the way you would type to pi yourself:
+
 ```
+pi-sup ask "fix the failing test in parser_test.go and commit"   # prints pi's final reply
+```
+
+`ask` starts a worker for the current directory if none runs (`--dir`, `--name` pick another),
+sends the task, waits for pi to settle (`--timeout`, default 540 seconds, under Claude Code's
+10-minute cap on one Bash call), and prints pi's last message as plain text. The next `ask` goes to
+the same pi session, so it remembers the task before. When a command needs you, `ask` prints the
+dialog line and the two commands that answer it and go on, and exits 6:
+
+```
+pi dialog 3f2a… bash ⏎ ⏎ git push origin main [asks: leaves the machine: git push to the default branch]
+answer with pi-sup answer 3f2a… once|deny, then pi-sup ask --resume
+```
+
+A wait that runs out exits 2 and leaves pi working; `pi-sup ask --resume` waits again. The rest of
+the commands are for watching several workers, steering mid-task, and scripts:
+
+```
+pi-sup ask     "task" [--name NAME] [--dir DIR] [--timeout SECONDS]
+pi-sup ask     --resume [--name NAME]                # keep waiting for the task already sent
 pi-sup start   --dir ~/code/app [--idle-min 5] -- --no-session --no-extensions
 pi-sup status                                      # pending_dialogs is what pi is waiting on
 pi-sup dialogs                                     # the dialogs this daemon tracks, each with a status
@@ -162,12 +184,13 @@ also has a `bash` command that would run a shell command without the gate.
 
 Flags may appear before or after the message, except on `start`, which takes its own flags first
 (`pi-sup start ~/app --idle-min 5` would pass both words to pi). Every command prints JSON except
-`version`, which prints the version.
+`version`, which prints the version, and `ask`, which prints pi's reply or the dialog line.
 
 Exit codes: `0` ok (a `wait` that timed out is still ok, and says `"timed_out": true`), `1` usage
 (also: a bad `--name`, `steer` without exactly one message, `wait` without `--script`, `wait --timeout 0`), `2` nothing pending
 or the request failed (also: a daemon already running for that name), `3` no daemon, `4` refused by
-policy or token, `5` pi died mid-request.
+policy or token, `5` pi died mid-request, `6` `ask` stopped on a dialog (also `2`: `ask` ran out of
+time, or pi is still on another task).
 
 `--name` is a plain file name: letters, digits, `.`, `_` and `-`, up to 64 characters.
 

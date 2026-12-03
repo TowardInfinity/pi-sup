@@ -1,5 +1,6 @@
 // Command pi-sup supervises a pi coding agent over pi's own RPC protocol.
 //
+//	pi-sup ask    "do this task" [--name N] [--dir D] [--timeout 540]
 //	pi-sup start  [--dir D] [--name N] [--idle-min 5] [--nudge "text"] [-- pi args...]
 //	pi-sup status [--name N]
 //	pi-sup wait   --script [--until settled|idle|dialog] [--timeout 300]
@@ -14,7 +15,7 @@
 //
 // Everything prints JSON on stdout so a supervising agent can read it without parsing prose.
 // Exit codes: 0 ok, 1 usage/protocol error, 2 nothing to do or pi refused, 3 no daemon,
-// 4 refused by policy or token, 5 pi died mid-request.
+// 4 refused by policy or token, 5 pi died mid-request, 6 ask stopped on a dialog.
 package main
 
 import (
@@ -41,6 +42,11 @@ var version = "dev"
 
 const usage = `pi-sup - supervise a pi coding agent over RPC
 
+  pi-sup ask    <task> [--name NAME] [--dir DIR] [--timeout SECONDS]
+                                   delegate in one call: start pi if needed, send the task, wait
+                                   (default 540s), print pi's final reply. A dialog prints its line
+                                   and exits 6: pi-sup answer it, then pi-sup ask --resume
+  pi-sup ask    --resume [--name NAME] [--timeout SECONDS]   keep waiting for the same task
   pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [--no-gate]
                 [--gate denylist|ask-all] [--deny REGEX]... [-- pi args...]
                                    denylist (default): a command runs without a dialog unless a part
@@ -84,8 +90,8 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup version
   pi-sup serve  (foreground; what start spawns)
 
-Exit codes: 0 ok, 1 usage, 2 nothing pending/refused, 3 no daemon, 4 policy or token
-refusal, 5 pi died mid-request.
+Exit codes: 0 ok, 1 usage, 2 nothing pending/refused (ask: still working), 3 no daemon,
+4 policy or token refusal, 5 pi died mid-request, 6 ask stopped on a dialog.
 `
 
 // exit codes
@@ -105,7 +111,9 @@ func main() {
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
 		var ce *cliError
 		if errors.As(err, &ce) {
-			fmt.Fprintf(os.Stderr, "pi-sup: %s\n", ce.msg)
+			if ce.msg != "" { // ask has printed what to do already
+				fmt.Fprintf(os.Stderr, "pi-sup: %s\n", ce.msg)
+			}
 			os.Exit(ce.code)
 		}
 		fmt.Fprintf(os.Stderr, "pi-sup: %v\n", err)
@@ -142,6 +150,8 @@ func run(cmd string, args []string) error {
 		return cmdLast(args)
 	case "wait":
 		return cmdWait(args)
+	case "ask":
+		return cmdAsk(args)
 	case "prompt", "send":
 		return cmdPrompt(args)
 	case "steer":
@@ -213,10 +223,21 @@ func cmdStart(args []string) error {
 		return fail(exitUsage, "%v", err)
 	}
 	cfg.Args = fs.Args() // anything after the flags goes to pi itself
+	started, err := startDaemon(cfg)
+	if err != nil {
+		return err
+	}
+	started["next"] = watchHint
+	return printJSON(started)
+}
+
+// startDaemon spawns `pi-sup serve` for cfg, detached, and returns once pi answers, with what
+// start prints.
+func startDaemon(cfg daemon.Config) (map[string]any, error) {
 	cfg.StateDir = stateDir()
 	cfg.Version = version
 	if err := daemon.ValidName(cfg.Name); err != nil {
-		return fail(exitUsage, "--name %q: %v", cfg.Name, err)
+		return nil, fail(exitUsage, "--name %q: %v", cfg.Name, err)
 	}
 
 	if cfg.Dir == "" {
@@ -228,32 +249,32 @@ func cmdStart(args []string) error {
 		cfg.Dir = abs
 	}
 	if st, serr := os.Stat(cfg.Dir); serr != nil || !st.IsDir() {
-		return fail(exitUsage, "no such directory: %s", cfg.Dir)
+		return nil, fail(exitUsage, "no such directory: %s", cfg.Dir)
 	}
 	// A bad --deny or .pi-sup/deny pattern fails here, not in the detached daemon.
 	if _, derr := daemon.Denylist(cfg); derr != nil {
-		return fail(exitUsage, "%v", derr)
+		return nil, fail(exitUsage, "%v", derr)
 	}
 	// Refuse to start twice for the same name.
 	if resp, cerr := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 2*time.Second); cerr == nil {
 		if resp.OK {
-			return fail(exitNothing, "a daemon named %q is already running", cfg.Name)
+			return nil, fail(exitNothing, "a daemon named %q is already running", cfg.Name)
 		}
-		return fail(exitUsage, "something else is listening on the recorded port for %q (%s); remove %s and retry",
+		return nil, fail(exitUsage, "something else is listening on the recorded port for %q (%s); remove %s and retry",
 			cfg.Name, resp.Error, filepath.Join(cfg.StateDir, cfg.Name+".state.json"))
 	}
 
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	logPath := filepath.Join(cfg.StateDir, cfg.Name+".daemon.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer logFile.Close()
 
@@ -282,7 +303,7 @@ func cmdStart(args []string) error {
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = detachAttr()
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("spawn daemon: %w", err)
+		return nil, fmt.Errorf("spawn daemon: %w", err)
 	}
 	pid := cmd.Process.Pid
 
@@ -300,9 +321,9 @@ func cmdStart(args []string) error {
 			var ee *exec.ExitError
 			if errors.As(werr, &ee) && ee.ExitCode() == exitNothing {
 				// Another start won the race for this name between our check and the lock.
-				return fail(exitNothing, "a daemon named %q is already running", cfg.Name)
+				return nil, fail(exitNothing, "a daemon named %q is already running", cfg.Name)
 			}
-			return fail(exitNoDaemon, "the daemon exited immediately (%v); %s", werr, logTail(logPath, 8))
+			return nil, fail(exitNoDaemon, "the daemon exited immediately (%v); %s", werr, logTail(logPath, 8))
 		default:
 		}
 		resp, err := daemon.Call(cfg.StateDir, cfg.Name, daemon.Request{Cmd: "status"}, 3*time.Second)
@@ -314,15 +335,14 @@ func cmdStart(args []string) error {
 			if cfg.Gate != gate.ModeAskAll && !cfg.NoGate && !sandboxed(cfg) {
 				fmt.Fprintln(os.Stderr, "pi-sup: warning: pi is not running under pi-sandbox, so the denylist gate cannot stop every dangerous command (a script pi writes and then runs gets through); use --gate=ask-all to review every command")
 			}
-			return printJSON(map[string]any{
+			return map[string]any{
 				"started": true,
 				"name":    cfg.Name,
 				"pid":     pid,
 				"dir":     cfg.Dir,
 				"log":     logPath,
 				"status":  resp.Data,
-				"next":    watchHint,
-			})
+			}, nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -330,7 +350,7 @@ func cmdStart(args []string) error {
 	if err := cmd.Process.Kill(); err == nil {
 		<-exited
 	}
-	return fail(exitUsage, "daemon did not become ready in 90s and was killed; %s", logTail(logPath, 8))
+	return nil, fail(exitUsage, "daemon did not become ready in 90s and was killed; %s", logTail(logPath, 8))
 }
 
 // logTail returns the last n lines of a log file for an error message. Best effort: a missing
