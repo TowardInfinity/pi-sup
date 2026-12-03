@@ -5,11 +5,12 @@ package pisup
 
 import "embed"
 
-//go:embed integrations/claude-code/pi-supervisor/SKILL.md integrations/claude-code/commands/pi.md docs/agent-setup.md
+//go:embed integrations/claude-code/pi-supervisor/SKILL.md integrations/claude-code/pi-supervisor/reference.md integrations/claude-code/commands/pi.md docs/agent-setup.md
 var Files embed.FS
 
 const (
-	SkillPath   = "integrations/claude-code/pi-supervisor/SKILL.md"
-	CommandPath = "integrations/claude-code/commands/pi.md"
-	GuidePath   = "docs/agent-setup.md"
+	SkillPath     = "integrations/claude-code/pi-supervisor/SKILL.md"
+	ReferencePath = "integrations/claude-code/pi-supervisor/reference.md"
+	CommandPath   = "integrations/claude-code/commands/pi.md"
+	GuidePath     = "docs/agent-setup.md"
 )

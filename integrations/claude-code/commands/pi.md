@@ -15,11 +15,10 @@ than one running session, do the steps below for each.
    clearly safe command, `deny` otherwise, `stop` when pi is off track. On a policy refusal (exit 4)
    deny and report it. Never answer `session` without saying why, and never pick an option by
    index to get past a refusal.
-3. If pi is idle and `TASKS.md` in its work dir has an unticked item, hand over the next one
-   (`pi-sup prompt "read TASKS.md and do the next open item"`), with `--behavior followUp` if it is
-   streaming. Do not nudge when real work is queued.
-4. If a `pi-sup watch` stream already runs in this session, arm nothing. Otherwise start one in
-   the Monitor tool, as the skill's first section says.
+3. If pi is idle and `TASKS.md` in its work dir has an unticked item, hand over the next one with
+   `pi-sup ask "read TASKS.md and do the next open item"` and review the reply.
+4. If more than one worker runs and no `pi-sup watch` stream runs in this session, start one in
+   the Monitor tool (the skill's reference.md, "Several workers"). One worker needs none.
 
 Report, in one short block: state, what you answered and why, what you verified yourself, and what
 is still only pi's word. Do not claim work is done on the strength of pi's summary.

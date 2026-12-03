@@ -103,15 +103,14 @@ Add `--no-session` to either start when pi's session should not be saved.
 pi-sup status                 # state "idle", the model and thinking level you chose
 pi-sup model                  # the models pi can switch to
 pi-sup thinking               # the levels this model supports
-pi-sup prompt "Use your shell tool to run exactly: printenv HOME"
-pi-sup wait --script --until dialog --timeout 120
-pi-sup dialogs                # one dialog titled "pi-sup gate: bash", asks: reads a secret
+pi-sup ask "Use your shell tool to run exactly: echo pi-sup-ok"   # runs with no dialog; the reply mentions pi-sup-ok
+pi-sup ask "Use your shell tool to run exactly: printenv HOME"     # exits 6 with a dialog line [asks: reads a secret: …]
 pi-sup answer <id> once
-pi-sup wait --script --until idle --timeout 120
-pi-sup last                   # mentions your home directory
+pi-sup ask --resume           # the reply names the home directory
 ```
 
-If no dialog appears, pi ran the command without asking: stop with `pi-sup stop` and report it.
+If the second `ask` prints a reply instead of a dialog, pi ran the command without asking: stop
+with `pi-sup stop` and report it.
 
 On Windows, also run `docs/windows-checklist.md` from the repo once per machine.
 
@@ -126,5 +125,6 @@ The `pi-supervisor` skill holds the rules for answering dialogs and handing pi w
 | `pi-sup compact [instructions]` | summarise pi's context to free it |
 | `pi-sup new` | fresh pi session (only while idle); session allows end with it |
 | `pi-sup stats` | tokens, cost, context use |
-| `pi-sup watch` | live log for the owner, in a second terminal |
+| `pi-sup ask "TASK"` | hand pi a task, wait, print its reply |
+| `pi-sup watch` | one line per dialog, auto-run command or idle worker, for every worker |
 | `pi-sup stop` | end pi |
