@@ -43,7 +43,8 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
 
   pi-sup start  [--dir DIR] [--name NAME] [--idle-min MIN] [--nudge TEXT] [--no-auto-deny] [--no-gate]
                 [-- pi args...]
-  pi-sup status [--name NAME]
+  pi-sup status [--name NAME]        also the branch's recent commits, and a warning when a
+                                   pending commit repeats a topic the branch already has
   pi-sup list                      every session: its status, or "not-running" for a stale one
   pi-sup wait   [--until settled|idle|dialog] [--timeout SECONDS] [--name NAME]
   pi-sup wait   --any [NAME...] [--until ...] [--timeout SECONDS]
@@ -53,9 +54,16 @@ const usage = `pi-sup - supervise a pi coding agent over RPC
   pi-sup abort  [--name NAME]
   pi-sup dialogs [--name NAME]
   pi-sup answer <dialog-id> [once|session|deny|stop|yes|no|#INDEX|exact option] [--value TEXT] [--cancel]
+                [--reason TEXT]    with deny or stop: pi reads the reason with the refused call
   pi-sup last   [--name NAME]
   pi-sup log    [-n N] [--name NAME]
   pi-sup watch  [-n N] [--json] [--deltas] [--name NAME]   (live log until the daemon stops)
+  pi-sup watch  --all [NAME...] [--json] [--interval SECONDS] [--stale MINUTES] [--exec CMD]
+                                   one line per new dialog, per dialog unanswered for --stale
+                                   (default 15, 0 off), and per worker that goes idle, exits,
+                                   starts, hangs (unresponsive, then responsive) or stops (gone), for every
+                                   session; never exits. --exec runs CMD per event, event JSON
+                                   on stdin, PI_SUP_EVENT and PI_SUP_NAME set
   pi-sup stop   [--name NAME]
 
   pi-sup model    [provider/id]    list models, or switch
@@ -110,7 +118,7 @@ func run(cmd string, args []string) error {
 	case "serve":
 		return cmdServe(args)
 	case "status":
-		return cmdCall(args, daemon.Request{Cmd: "status"}, 0)
+		return cmdStatus(args)
 	case "list", "ls":
 		return cmdList(args)
 	case "dialogs":
@@ -661,7 +669,7 @@ func cmdSteer(args []string) error {
 }
 
 func cmdAnswer(args []string) error {
-	pos, f, err := parseArgs(args, []string{"name", "value"}, []string{"cancel"})
+	pos, f, err := parseArgs(args, []string{"name", "value", "reason"}, []string{"cancel"})
 	if err != nil {
 		return fail(exitUsage, "%v", err)
 	}
@@ -677,6 +685,7 @@ func cmdAnswer(args []string) error {
 	}
 	resp, err := daemon.Call(stateDir(), f.str("name", "pi"), daemon.Request{
 		Cmd: "answer", ID: pos[0], Choice: choice, Value: f.str("value", ""), Cancel: f.flag("cancel"),
+		Reason: f.str("reason", ""),
 	}, 60*time.Second)
 	if err != nil {
 		return callFail(err)

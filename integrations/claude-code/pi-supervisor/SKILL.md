@@ -38,18 +38,25 @@ you use it.
 pi-sup status            # state, model, session id, pid; pending_dialogs is what pi is waiting on
 ```
 
+`status` also lists the branch's five `recent_commits` (since it left `origin/main`) and
+`warnings` for a pending dialog that would commit a topic the branch already has: the subject's
+part before the colon, such as `P17b fix 3e`. A worker that lost track after a context turn redoes
+finished work this way. Check the earlier commit; unless the redo was asked for, deny it and point
+at that commit with `--reason`.
+
 Act only on dialogs in `pending_dialogs`. `pi-sup dialogs` also lists dialogs that were already
 answered or auto-denied, each with its `status`.
 
 If a dialog is pending, handle it now (below). If pi is idle and there is queued work, give it the
-next task. Then arm the watcher and stop thinking about it:
+next task. Then start **one** watcher for the whole session and stop thinking about it:
 
 ```
-pi-sup wait --until settled --timeout 900     # run in the background; its exit is your wake-up
+pi-sup watch --all       # stream it (Monitor tool); one line per dialog, idle, exit, stale dialog or lost daemon
 ```
 
-`wait --until settled` returns when pi goes idle **or** when a dialog opens, so re-arm after every
-event. `--until dialog` returns only for a dialog.
+It never exits, so nothing needs re-arming after an answer (see Several agents). Without a way to
+stream lines, fall back to `pi-sup wait --until settled --timeout 900` in the background: it
+returns when pi goes idle **or** when a dialog opens, so re-arm it after every event.
 
 A timeout is **exit 0** with `"timed_out": true` in the payload. Check that field, or every quiet
 fifteen minutes reads as an event. A non-zero exit is something else.
@@ -66,7 +73,8 @@ fifteen minutes reads as an event. A non-zero exit is something else.
 pi-sup answer <id> once                     # allow this command once
 pi-sup answer <id> session                  # allow this exact command for this pi session: say why
 pi-sup answer <id> deny                     # block it; pi is told and goes on
-pi-sup answer <id> stop                     # block it and end pi's run
+pi-sup answer <id> deny --reason "TEXT"     # block it and tell pi why (what to do instead)
+pi-sup answer <id> stop                     # block it and end pi's run (--reason works here too)
 pi-sup answer <id> --cancel                 # dismiss; always safe (the gate treats it as deny)
 ```
 
@@ -150,12 +158,22 @@ Every instance is `--name`-scoped: its own pi process, port, state file, logs an
 pi-sup status --name feature-a
 pi-sup prompt --name feature-a "read TASK-1.md and do it"
 pi-sup list                                   # every session and its state
-pi-sup wait --any --timeout 900               # one background watch for all busy sessions
+pi-sup watch --all                            # one line per event, for every session, never exits
 ```
 
-With several sessions, arm one `wait --any` instead of one `wait` per name. It prints the status
-of the session that settled or asked; its `name` says which one to act on. It skips idle sessions,
-and exits `2` when none is busy: give an idle one work first, then re-arm.
+With several sessions, start **one** `watch --all` for the whole supervising session and stream its
+output (in Claude Code, with the Monitor tool), instead of re-arming a `wait` after every answer.
+It prints one line per new dialog (`NAME dialog ID COMMAND`), per worker that goes idle or exits
+(`NAME idle`, `NAME exited`), per dialog left unanswered for 15 minutes (`NAME stale ID ...`), per
+daemon that hangs (`NAME unresponsive`, then `NAME responsive` when it recovers), stops (`NAME gone: REASON`, such as `pi exited: exit
+status 3`) or comes back (`NAME started`). A `gone` worker needs restarting by the owner's rules;
+read the reason before restarting it. It finds sessions
+started after it, shows dialogs already pending when it starts, and marks a dialog that would
+repeat a commit topic the branch already has with `[repeats commit HASH "SUBJECT"]`. `--json` prints one
+object per line instead.
+
+`wait --any --timeout 900` is the one-shot form: it prints the status of the first busy session
+to settle or ask, skips idle ones, and exits `2` when none is busy.
 
 Give each its own git worktree: pi-sup isolates the supervisors, not the files.
 

@@ -9,6 +9,10 @@ const ALLOW_ONCE = "Allow once";
 const ALLOW_SESSION = "Allow for session";
 const DENY = "Deny";
 const DENY_STOP = "Deny and stop";
+// A deny may carry the supervisor's reason after this separator ("Deny\n\nuse the edit tool"),
+// which becomes the block reason pi reads with the refused call. An allow is matched exactly, so
+// text after an allow label is an unknown answer, and an unknown answer blocks.
+const REASON_SEP = "\n\n";
 
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
@@ -33,11 +37,14 @@ export default function piSupGate(pi: any) {
       sessionAllowed.add(command);
       return;
     }
-    if (selection === DENY_STOP) {
+    const [label, ...rest] = String(selection ?? "").split(REASON_SEP);
+    const why = rest.join(REASON_SEP).trim();
+    const because = why ? ` The supervisor's reason: ${why}` : "";
+    if (label === DENY_STOP) {
       // terminate ends the run once this batch of tool calls is done (pi docs: extensions.md, tool_call)
-      return { block: true, terminate: true, reason: "The supervisor denied this command and stopped the run." };
+      return { block: true, terminate: true, reason: `The supervisor denied this command and stopped the run.${because}` };
     }
     // Deny, a cancelled dialog, and anything unexpected all block: no answer is not an allow.
-    return { block: true, reason: "The supervisor denied this command." };
+    return { block: true, reason: `The supervisor denied this command.${label === DENY ? because : ""}` };
   });
 }

@@ -27,6 +27,7 @@ type Request struct {
 	ID        string `json:"id,omitempty"`
 	Choice    string `json:"choice,omitempty"`
 	Value     string `json:"value,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 	Cancel    bool   `json:"cancel,omitempty"`
 	Until     string `json:"until,omitempty"`
 	N         int    `json:"n,omitempty"`
@@ -219,7 +220,7 @@ func (d *Daemon) dispatch(req Request) Response {
 		}
 		return Response{OK: true, Data: resp.Obj("data")}
 	case "answer":
-		dg, err := d.AnswerWith(req.ID, AnswerOpts{Choice: req.Choice, Value: req.Value, Cancel: req.Cancel})
+		dg, err := d.AnswerWith(req.ID, AnswerOpts{Choice: req.Choice, Value: req.Value, Cancel: req.Cancel, Reason: req.Reason})
 		switch {
 		case errors.Is(err, ErrNoDialog):
 			return Response{Error: "no pending dialog with that id", Code: 2}

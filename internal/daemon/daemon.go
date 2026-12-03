@@ -67,6 +67,7 @@ type Dialog struct {
 // Status is the snapshot the CLI prints.
 type Status struct {
 	Name          string    `json:"name"`
+	Dir           string    `json:"dir"`
 	PID           int       `json:"pid"`
 	Model         string    `json:"model,omitempty"`
 	Thinking      string    `json:"thinking,omitempty"`
@@ -249,6 +250,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 	started = true
+	// The marker a log reader needs to tell this run's shutdown from an earlier one's.
+	d.logf("started: pi %d in %s", client.PID(), d.cfg.Dir)
 
 	// Ask who we are talking to. A big extension set can take a long time to load, so retry with
 	// backoff instead of giving up and leaving ready=false forever even though pi is fine.
@@ -571,6 +574,7 @@ func (d *Daemon) Status() Status {
 func (d *Daemon) statusLocked() Status {
 	st := Status{
 		Name:          d.cfg.Name,
+		Dir:           d.cfg.Dir,
 		Model:         d.model,
 		Thinking:      d.thinking,
 		SessionID:     d.session,
@@ -706,6 +710,7 @@ type AnswerOpts struct {
 	Choice string // index, exact option, or alias (once, session, allow, deny, stop, yes, no)
 	Value  string // for input/editor dialogs
 	Cancel bool   // dismiss the dialog: always allowed, always safe
+	Reason string // why a gate dialog is denied; pi reads it with the refused call
 }
 
 // Answer answers one dialog with a choice.
@@ -832,8 +837,15 @@ func buildAnswer(dg Dialog, opts AnswerOpts) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s", ErrUsage, err)
 	}
-	if blocked != "" && !(gate.Owns(dg.Title, dg.Options) && (opt == gate.Deny || opt == gate.DenyStop)) {
+	isDeny := gate.Owns(dg.Title, dg.Options) && (opt == gate.Deny || opt == gate.DenyStop)
+	if blocked != "" && !isDeny {
 		return nil, "", fmt.Errorf("%w: only deny, stop or --cancel may answer because %s; got %q", ErrPolicy, blocked, opt)
+	}
+	if reason := strings.TrimSpace(opts.Reason); reason != "" {
+		if !isDeny {
+			return nil, "", fmt.Errorf("%w: --reason goes with deny or stop on a pi-sup gate dialog, not %q", ErrUsage, opt)
+		}
+		return reply("value", opt+gate.ReasonSep+reason), opt + ": " + reason, nil
 	}
 	return reply("value", opt), opt, nil
 }
