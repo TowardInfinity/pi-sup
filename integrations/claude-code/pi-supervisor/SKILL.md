@@ -28,7 +28,10 @@ For a worker whose every command goes through the gate, `pi-sup start` it first 
 Write tasks as a human would: the goal, the files, the check to run, and "commit when green".
 Keep each to one question or change, and name where to look: a broad brief turns into many slow
 searches. Tell pi to search with `rg` or `git grep`.
-For a long spec, write it to `TASK-<n>.md` in the repo and ask pi to read it.
+For a long spec, write it to a file **outside the repo** and give pi its absolute path: the
+owner's notes repo when there is one (for example `project-atlas/<project>/plans/`), otherwise
+the session scratchpad. Never put a spec, status note or screenshot in the working tree: one
+`git add -A` and it ships with the code. Tell pi the same about its own notes.
 
 Exit codes:
 - `0`: the reply is on stdout. Review it (below), then send the next task.
