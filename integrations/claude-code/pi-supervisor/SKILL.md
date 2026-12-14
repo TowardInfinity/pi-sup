@@ -20,7 +20,9 @@ pi-sup ask "fix the failing test in parser_test.go, run go test ./..., commit"
 `ask` starts a worker for the current directory if none runs, sends the task, waits, and prints
 pi's final reply as plain text. The next `ask` goes to the same pi session, so a follow-up can say
 "now do the same for lexer.go". Pass `--dir REPO` to work elsewhere and `--name N` for a second
-worker. Give each worker its own git worktree.
+worker. Give each worker its own git worktree. When `clove repos` lists the repo, make it with
+`dir=$(clove new <branch> --json | jq -r .path)` (dependencies already installed) and pass `--dir "$dir"`;
+`clove rm <name>` once the work is merged. Otherwise use `git worktree add`.
 
 A worker that `ask` starts has pi's full config, so pi's own sub-agents run outside pi-sup's gate.
 For a worker whose every command goes through the gate, `pi-sup start` it first (reference.md).
